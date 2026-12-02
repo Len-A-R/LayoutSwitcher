@@ -219,6 +219,8 @@ type
     FPauseUntil: TDateTime;
     // EN, RU and their grey copies for the paused state (ICON_*).
     FTrayIcons: array[0..3] of TIcon;
+    // The icon is put back when Explorer restarts or was not ready at start.
+    FTrayCheckTimer: TTimer;
 
     FOperationBusy: Boolean;
     FOperationStarted: DWORD;
@@ -392,6 +394,8 @@ type
     procedure Resume;
     procedure UpdatePauseState;
     procedure CreateTrayIcons;
+    procedure EnsureTrayIcon(const Reason: string);
+    procedure TrayCheckTimer(Sender: TObject);
 
     procedure LoadControlsFromSettings;
     procedure ApplySettings;
@@ -510,7 +514,17 @@ uses
   uDiagnostics, uWinUtils, uTaskAutorun, uLocale, uSettingsStore, uClipboardSnapshot,
   uSpellCheck, uInWordSwitch, Vcl.Themes, uSounds, uSpeechModels, uSpeechCloud;
 
+type
+  // TTrayIcon.Refresh(Message) and Data are protected.
+  TTrayIconAccess = class(TTrayIcon);
+
+var
+  // Broadcast by Explorer when the taskbar is created (after a restart).
+  GTaskbarCreatedMessage: UINT;
+
 const
+  // How often the tray icon is checked.
+  TRAY_CHECK_MS = 5000;
   WM_LS_OPERATION_DONE = WM_APP + 10;
   WM_LS_UPDATE_RESULT = WM_APP + 11;
   WM_LS_UPDATE_DOWNLOADED = WM_APP + 12;
@@ -656,6 +670,10 @@ begin
   SetProp(Handle, INSTANCE_WINDOW_PROP, 1);
   if GShowSettingsMessage <> 0 then
     LSChangeWindowMessageFilterEx(Handle, GShowSettingsMessage, MSGFLT_ALLOW, nil);
+  // Explorer is not elevated: without this an elevated instance never hears
+  // that the taskbar was recreated and its tray icon stays lost.
+  if GTaskbarCreatedMessage <> 0 then
+    LSChangeWindowMessageFilterEx(Handle, GTaskbarCreatedMessage, MSGFLT_ALLOW, nil);
 end;
 
 procedure TFormMain.DestroyWnd;
@@ -678,7 +696,7 @@ begin
   FSnippets := ParseSnippets(FSettings.Snippets);
   FAutoReplace := ParseAutoReplace(FSettings.AutoReplace);
   FCapsShiftLock := IsCapsLockOffByShift;
-  FCapsOn := (GetKeyState(VK_CAPITAL) and 1) <> 0;
+  FCapsOn := GetCapsLockState;
   FDictation := TDictation.Create(Self);
   FDictation.OnResult := DictationResult;
   FDictation.OnWindowClosed := DictationWindowClosed;
@@ -824,6 +842,8 @@ end;
 
 procedure TFormMain.WndProc(var Message: TMessage);
 begin
+  if (GTaskbarCreatedMessage <> 0) and (Message.Msg = GTaskbarCreatedMessage) then
+    EnsureTrayIcon('taskbar_created');
   if Message.Msg = WM_INPUT then
   begin
     try
@@ -992,7 +1012,11 @@ begin
   FDetector.ResetAll;
   ClearBuffer;
   FChain.Reset;
-  FCapsOn := (GetKeyState(VK_CAPITAL) and 1) <> 0;
+  // Raw Input is not delivered on the secure desktop.  Re-read Caps Lock
+  // from the foreground application's input queue after unlock/resume so a
+  // stale state from the hidden LayoutSwitcher queue cannot uppercase all
+  // subsequent input.
+  FCapsOn := GetCapsLockState;
   FLastWindow := 0;
   // A request interrupted by sleep must not block the next gesture; a late
   // result is discarded by its sequence number.
@@ -1779,6 +1803,46 @@ begin
   except
     on E: Exception do
       DiagnosticsLogException('tray.icons', E);
+  end;
+  FTrayCheckTimer := TTimer.Create(Self);
+  FTrayCheckTimer.Interval := TRAY_CHECK_MS;
+  FTrayCheckTimer.OnTimer := TrayCheckTimer;
+  FTrayCheckTimer.Enabled := True;
+end;
+
+procedure TFormMain.TrayCheckTimer(Sender: TObject);
+begin
+  EnsureTrayIcon('check');
+end;
+
+procedure TFormMain.EnsureTrayIcon(const Reason: string);
+var
+  Identifier: NOTIFYICONIDENTIFIER;
+  Location: TRect;
+  Data: TNotifyIconData;
+begin
+  if (TrayIcon = nil) or not TrayIcon.Visible then
+    Exit;
+  // A query only: S_OK while the icon is in the notification area (also
+  // when hidden under the arrow).
+  Data := TTrayIconAccess(TrayIcon).Data;
+  FillChar(Identifier, SizeOf(Identifier), 0);
+  Identifier.cbSize := SizeOf(Identifier);
+  Identifier.hWnd := Data.Wnd;
+  Identifier.uID := Data.uID;
+  try
+    if Succeeded(Shell_NotifyIconGetRect(Identifier, Location)) then
+      Exit;
+  except
+    // Shell_NotifyIconGetRect is delay-loaded: Windows 7+.
+    Exit;
+  end;
+  // Explorer restarted, or the taskbar was not ready when the program
+  // started (autorun right after a restart of Explorer).
+  if TTrayIconAccess(TrayIcon).Refresh(NIM_ADD) then
+  begin
+    UpdateTrayIcon(True);
+    DiagnosticsLogFmt('tray.readded reason=%s', [Reason]);
   end;
 end;
 
@@ -3886,6 +3950,8 @@ begin
   // At the pointer, open until a tap (a left click) on a command or
   // anywhere else; the hook gives the clicks to the menu.
   GetCursorPos(P);
+  // Shown first: the hook must not take it for a menu that did not appear.
+  RadialMenuShown := True;
   RadialMenuOpen := True;
   FRadial.Popup(RadialItems, P, 'LayoutSwitcher',
     T('Наведите и коснитесь · мимо — закрыть', 'Point and tap · elsewhere closes'));
@@ -3975,6 +4041,7 @@ begin
   if FRadial <> nil then
     FRadial.HideMenu;
   RadialMenuOpen := False;
+  RadialMenuShown := False;
 end;
 
 procedure TFormMain.RunRadialItem(Index: Integer);
@@ -4004,13 +4071,19 @@ begin
   case Kind of
     RM_OPEN:
       begin
+        // Too late: the hook has given the buttons back meanwhile.
+        if not RadialMenuOpen then
+        begin
+          DiagnosticsLog('radial.open_skipped reason=late');
+          Exit;
+        end;
         if RadialMode = RADIAL_HOLD then
           FRadial.Popup(RadialItems, P, 'LayoutSwitcher',
             T('Наведите на команду и отпустите колёсико', 'Point at a command and release the wheel'))
         else
           FRadial.Popup(RadialItems, P, 'LayoutSwitcher',
             T('Щёлкните команду · Esc — закрыть', 'Click a command · Esc to close'));
-        RadialMenuOpen := True;
+        RadialMenuShown := True;
         DiagnosticsLog('radial.open');
       end;
     RM_MOVE:
@@ -5053,5 +5126,6 @@ end;
 
 initialization
   GShowSettingsMessage := RegisterWindowMessage('LayoutSwitcher.ShowSettings.v2');
+  GTaskbarCreatedMessage := RegisterWindowMessage('TaskbarCreated');
 
 end.

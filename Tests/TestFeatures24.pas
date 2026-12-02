@@ -148,6 +148,7 @@ begin
   Assert.IsFalse(ShouldSwitchInWord(wlEnglish, wlRussian, 'GHB', 'ПРИ'));  // abbreviation
   Assert.IsFalse(ShouldSwitchInWord(wlEnglish, wlRussian, 'gh1', 'пр1'));
   Assert.IsFalse(ShouldSwitchInWord(wlEnglish, wlRussian, 'gh', 'пр'));
+  Assert.IsFalse(ShouldSwitchInWord(wlRussian, wlEnglish, 'руе', 'the'));
   Assert.IsFalse(ShouldSwitchInWord(wlEnglish, wlRussian, 'ghbdt', 'приве'));
   Assert.IsFalse(ShouldSwitchInWord(wlEnglish, wlUnknown, 'ghb', 'при'));
   Assert.IsFalse(ShouldSwitchInWord(wlEnglish, wlEnglish, 'ghb', 'ghb'));

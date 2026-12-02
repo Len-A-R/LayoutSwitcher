@@ -42,6 +42,10 @@ function WriteStickyKeysFlags(Flags: DWORD): Boolean;
 // "To turn off Caps Lock: press the SHIFT key" is enabled.  A second Caps
 // Lock press then does not turn it off.
 function IsCapsLockOffByShift: Boolean;
+// Reads the toggle state from the foreground input queue.  The hidden
+// LayoutSwitcher window has its own queue, whose GetKeyState value can stay
+// stale after switching users, locking the session or resuming from sleep.
+function GetCapsLockState: Boolean;
 
 function SendChord(ModifierVK, VK: Word): Boolean;
 function SendBackspaces(Count: Integer): Boolean;
@@ -365,6 +369,30 @@ begin
       Result := (Value and KLF_SHIFTLOCK) <> 0;
   finally
     RegCloseKey(Key);
+  end;
+end;
+
+function GetCapsLockState: Boolean;
+var
+  Foreground: HWND;
+  ForegroundThread, Mine: DWORD;
+begin
+  // Fallback for startup without a foreground window, or when attaching is
+  // refused by Windows.
+  Result := (GetKeyState(VK_CAPITAL) and 1) <> 0;
+  Foreground := GetForegroundWindow;
+  if Foreground = 0 then
+    Exit;
+  ForegroundThread := GetWindowThreadProcessId(Foreground, nil);
+  Mine := GetCurrentThreadId;
+  if (ForegroundThread = 0) or (ForegroundThread = Mine) then
+    Exit;
+  if not AttachThreadInput(Mine, ForegroundThread, True) then
+    Exit;
+  try
+    Result := (GetKeyState(VK_CAPITAL) and 1) <> 0;
+  finally
+    AttachThreadInput(Mine, ForegroundThread, False);
   end;
 end;
 

@@ -107,6 +107,27 @@ begin
   end;
 end;
 
+// The window of the running copy, waited for up to TimeoutMS; it is asked
+// to show its settings.
+procedure ShowRunningInstance(TimeoutMS: Cardinal);
+var
+  Scan: TInstanceScan;
+  Started: Cardinal;
+begin
+  Started := GetTickCount;
+  repeat
+    Scan.CurrentWindow := 0;
+    Scan.LegacyWindows := nil;
+    EnumWindows(@ScanWindow, LPARAM(@Scan));
+    if Scan.CurrentWindow <> 0 then
+    begin
+      PostMessage(Scan.CurrentWindow, ShowSettingsMessage, 0, 0);
+      Exit;
+    end;
+    Sleep(200);
+  until GetTickCount - Started >= TimeoutMS;
+end;
+
 // Returns False when this launch must exit.
 function ResolveOtherInstances: Boolean;
 var
@@ -168,11 +189,12 @@ begin
   InstanceMutex := CreateMutex(nil, True, INSTANCE_MUTEX_NAME);
   if (InstanceMutex = 0) or (GetLastError = ERROR_ALREADY_EXISTS) then
   begin
+    // The first copy is still starting (its window is not there yet): this
+    // one exits quietly and shows the settings of the first one when its
+    // window appears.
     if InstanceMutex <> 0 then
       CloseHandle(InstanceMutex);
-    MessageBox(0, PChar(T('LayoutSwitcher уже запущен.',
-      'LayoutSwitcher is already running.')), 'LayoutSwitcher',
-      MB_OK or MB_ICONINFORMATION);
+    ShowRunningInstance(3000);
     Exit;
   end;
 

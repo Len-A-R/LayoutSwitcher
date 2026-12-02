@@ -32,6 +32,10 @@ function UIASelectRange(const Range: IUnknown): Boolean;
 // Electron application), even when the focus is not in a text field.
 // Must be called from a thread that has initialised COM.
 function UIAGetDocumentSelection(Wnd: HWND; out Text: string): Boolean;
+// Short connection and transaction timeouts for a CUIAutomation object
+// (IUIAutomation2, Windows 8+): a window that is closing or does not respond
+// makes the calls fail instead of blocking for up to 20 seconds.
+procedure UIASetShortTimeouts(const Automation: IUnknown);
 
 implementation
 
@@ -248,6 +252,17 @@ type
     function Reserved13: HRESULT; stdcall;
     function GetCurrentPattern(PatternId: Integer; out Pattern: IUnknown): HRESULT; stdcall;
   end;
+
+procedure UIASetShortTimeouts(const Automation: IUnknown);
+var
+  Automation2: ILSUIAutomation2;
+begin
+  if (Automation <> nil) and Supports(Automation, ILSUIAutomation2, Automation2) then
+  begin
+    Automation2.PutConnectionTimeout(UIA_CONNECTION_TIMEOUT_MS);
+    Automation2.PutTransactionTimeout(UIA_TRANSACTION_TIMEOUT_MS);
+  end;
+end;
 
 function UIAGetDocumentSelection(Wnd: HWND; out Text: string): Boolean;
 const

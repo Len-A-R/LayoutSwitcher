@@ -53,6 +53,11 @@ var
   RadialAllowed: Boolean = True;
   // The menu is on the screen: the buttons belong to it.
   RadialMenuOpen: Boolean = False;
+  // Set by the main thread when it has shown the menu.  The hook opens the
+  // menu on its own (RadialMenuOpen) and gives the buttons back if the menu
+  // does not appear soon or the program stops responding: a hung main
+  // thread must never leave the whole system without mouse buttons.
+  RadialMenuShown: Boolean = False;
   // The press point of the last flick (RM_FLICK).
   RadialFlickStart: TPoint;
   // Tests drive the mouse with SendInput: synthetic input is taken then
@@ -76,6 +81,8 @@ const
   REPLAY_CLICK = 1;
   REPLAY_DOWN = 2;
   TIMER_HOLD = 1;
+  // The main thread shows the menu within this or the buttons are released.
+  MENU_SHOW_TIMEOUT_MS = 1500;
 
 type
   TPressState = (psIdle, psPending, psMoving, psPassThrough, psMenu);
@@ -93,6 +100,8 @@ type
 const
   LLMHF_INJECTED = $00000001;
 
+function IsHungAppWindow(Wnd: HWND): BOOL; stdcall; external user32;
+
 var
   GThread: TMouseHookThread;
   GThreadId: DWORD;
@@ -101,6 +110,7 @@ var
   GDownPoint: TPoint;
   GDownTime: DWORD;
   GTimer: UINT_PTR;
+  GOpenedAt: DWORD;
 
 function PackPoint(const P: TPoint): LPARAM;
 begin
@@ -117,6 +127,22 @@ procedure Notify(Kind: Integer; const P: TPoint);
 begin
   if GThread <> nil then
     PostMessage(GThread.FNotifyWnd, GThread.FMessage, WPARAM(Kind), PackPoint(P));
+end;
+
+// The main window processes its messages (Windows calls a window hung after
+// 5 seconds without).
+function MainResponds: Boolean;
+begin
+  Result := (GThread = nil) or not IsHungAppWindow(GThread.FNotifyWnd);
+end;
+
+// The menu belongs to the buttons from now; the main thread shows it.
+procedure OpenMenu(const P: TPoint);
+begin
+  RadialMenuShown := False;
+  GOpenedAt := GetTickCount;
+  RadialMenuOpen := True;
+  Notify(RM_OPEN, P);
 end;
 
 function Distance(const A, B: TPoint): Integer;
@@ -178,7 +204,16 @@ begin
     Exit(CallNextHookEx(GHook, Code, WParam, LParam));
   P := Info.pt;
 
-  // The menu is open: its buttons.
+  // The menu is open: its buttons, unless the main thread did not show it
+  // in time or does not respond.
+  if RadialMenuOpen and
+     ((not RadialMenuShown and (GetTickCount - GOpenedAt > MENU_SHOW_TIMEOUT_MS)) or
+      not MainResponds) then
+  begin
+    RadialMenuOpen := False;
+    RadialMenuShown := False;
+    GState := psIdle;
+  end;
   if RadialMenuOpen then
   begin
     case WParam of
@@ -212,7 +247,7 @@ begin
   case WParam of
     WM_MBUTTONDOWN:
       begin
-        if not RadialAllowed or (RadialMode = RADIAL_OFF) then
+        if not RadialAllowed or (RadialMode = RADIAL_OFF) or not MainResponds then
           Exit(CallNextHookEx(GHook, Code, WParam, LParam));
         if (RadialMode = RADIAL_CTRL_CLICK) and (GetAsyncKeyState(VK_CONTROL) >= 0) then
           Exit(CallNextHookEx(GHook, Code, WParam, LParam));
@@ -228,8 +263,7 @@ begin
         begin
           // Click modes: the menu at once, chosen with the left button.
           GState := psMenu;
-          RadialMenuOpen := True;
-          Notify(RM_OPEN, P);
+          OpenMenu(P);
         end;
         Exit(1);
       end;
@@ -313,8 +347,7 @@ begin
         begin
           GState := psMenu;
           // At once: a release right now already belongs to the menu.
-          RadialMenuOpen := True;
-          Notify(RM_OPEN, GDownPoint);
+          OpenMenu(GDownPoint);
         end;
       end
       else if Msg.message = WM_REPLAY then

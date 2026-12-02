@@ -119,6 +119,12 @@ begin
      (Length(Typed) < 3) or (Length(Typed) > 4) or
      (Length(Converted) <> Length(Typed)) then
     Exit;
+  // Three letters are too ambiguous in Russian.  Common short Russian words
+  // often produce a valid English prefix after layout conversion, so do not
+  // change the layout while they are still being typed.  Four letters give
+  // the English detection enough evidence to be useful.
+  if (Source = wlRussian) and (Target = wlEnglish) and (Length(Typed) < 4) then
+    Exit;
   Upper := 0;
   for Ch in Converted do
   begin

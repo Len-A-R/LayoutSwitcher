@@ -85,7 +85,12 @@ function IsReadableSentence(const Sentence: string): Boolean;
 implementation
 
 uses
-  Winapi.ActiveX, System.Variants, System.Character, uLocale;
+  Winapi.ActiveX, System.Variants, System.Character, uLocale, uUIAutomation, uDiagnostics;
+
+const
+  // A thread stuck in a call to a closing window is left behind after this
+  // (the main thread must not wait for it).
+  WATCH_STOP_TIMEOUT_MS = 3000;
 
 function IsEndMark(Ch: Char): Boolean;
 begin
@@ -496,15 +501,19 @@ begin
   end;
 end;
 
+// The events of a thread that was stopped (or left behind) are not
+// delivered: Me is compared, never used.
 procedure TWatchThread.Stopped(const Reason: string);
 var
   Owner: TWindowWatcher;
+  Me: TObject;
 begin
   Owner := FOwner;
+  Me := Self;
   Queue(
     procedure
     begin
-      if Assigned(Owner.FOnStopped) then
+      if (Owner.FThread = Me) and Assigned(Owner.FOnStopped) then
         Owner.FOnStopped(Owner, Reason);
     end);
 end;
@@ -513,13 +522,15 @@ procedure TWatchThread.Deliver(const Sentences: TArray<string>);
 var
   Owner: TWindowWatcher;
   Copy_: TArray<string>;
+  Me: TObject;
 begin
   Owner := FOwner;
   Copy_ := Sentences;
+  Me := Self;
   Queue(
     procedure
     begin
-      if Assigned(Owner.FOnSentences) then
+      if (Owner.FThread = Me) and Assigned(Owner.FOnSentences) then
         Owner.FOnSentences(Owner, Copy_);
     end);
 end;
@@ -532,7 +543,9 @@ var
   WasMinimized: Boolean;
   Owner: TWindowWatcher;
   Started: Cardinal;
+  Me: TObject;
 begin
+  Me := Self;
   NameThreadForDebugging('LayoutSwitcher.WindowWatch');
   Owner := FOwner;
   CoInitializeEx(nil, COINIT_MULTITHREADED);
@@ -544,6 +557,9 @@ begin
         Stopped(T('UI Automation недоступна', 'UI Automation is not available'));
         Exit;
       end;
+      // A window that is closing or does not respond: the call returns
+      // with an error instead of blocking (defaults: 2 s / 20 s).
+      UIASetShortTimeouts(FAutomation);
       // A browser builds its accessibility tree on the first request.
       Tries := 0;
       while not Terminated and not FindText and (Tries < 20) do
@@ -576,7 +592,7 @@ begin
             Queue(
               procedure
               begin
-                if Assigned(Owner.FOnMinimized) then
+                if (Owner.FThread = Me) and Assigned(Owner.FOnMinimized) then
                   Owner.FOnMinimized(Owner);
               end);
           WasMinimized := True;
@@ -635,13 +651,26 @@ begin
 end;
 
 procedure TWindowWatcher.Stop;
+var
+  Thread: TThread;
 begin
-  if FThread = nil then
+  // Not TThread.WaitFor: in the main thread it runs queued events while it
+  // waits, and one of them (new sentences, the window closed) could start
+  // or stop the watch again from inside this call.  FThread is cleared
+  // first: events of this thread are not delivered any more.
+  Thread := FThread;
+  FThread := nil;
+  if Thread = nil then
     Exit;
-  FThread.Terminate;
-  FThread.WaitFor;
-  // Events it queued and not yet delivered go with it.
-  FreeAndNil(FThread);
+  Thread.Terminate;
+  if WaitForSingleObject(Thread.Handle, WATCH_STOP_TIMEOUT_MS) = WAIT_OBJECT_0 then
+    Thread.Free
+  else
+  begin
+    // Stuck in a call to the window: it frees itself when the call returns.
+    Thread.FreeOnTerminate := True;
+    DiagnosticsLog('watch.thread_left_behind');
+  end;
 end;
 
 function TWindowWatcher.Watching: Boolean;

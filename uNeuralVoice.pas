@@ -787,12 +787,21 @@ begin
 end;
 
 procedure TNeuralSpeaker.Stop;
+var
+  Thread: TThread;
 begin
-  if FThread = nil then
+  // Not TThread.WaitFor: in the main thread it runs queued events while it
+  // waits (new sentences of a watched window), and one of them started a
+  // new reading and freed this thread from inside the wait ("Thread Error:
+  // invalid handle").  The thread stops within a sentence; it needs nothing
+  // from the main thread.
+  Thread := FThread;
+  FThread := nil;
+  if Thread = nil then
     Exit;
-  FThread.Terminate;
-  FThread.WaitFor;
-  FreeAndNil(FThread);
+  Thread.Terminate;
+  WaitForSingleObject(Thread.Handle, INFINITE);
+  Thread.Free;
 end;
 
 function TNeuralSpeaker.Speaking: Boolean;
