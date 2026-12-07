@@ -1001,6 +1001,17 @@ begin
     Region := Request.Plan.Region;
     DiagnosticsLogFmt('target.selected source=buffer mode=%d region_length=%d delete=%d',
       [Ord(Request.Plan.Mode), Length(Region), Request.Plan.DeleteCount]);
+    // Code.exe and other Chromium editors can drop synthetic Backspace
+    // events even when they are paced.  For an in-word correction, ask UI
+    // Automation to select the exact word range and replace it directly.
+    // Keep the Backspace path as a fallback for controls without a usable
+    // text range.
+    if Request.InWord and UIAGetTextBeforeCaret(Focus, MAX_CARET_TEXT_LEN,
+       CaretText, CaretRange) and (string(CaretText) = Region) then
+    begin
+      FSelectionRange := CaretRange;
+      DiagnosticsLog('autoswitch.in_word_uia_range=true');
+    end;
     if not TransformText(Request, Region, Res, Converted) then
       Exit;
     if Request.Action = laAutoSwitch then
@@ -1073,6 +1084,8 @@ begin
       Res.Success := True;
       DiagnosticsLog('target.buffer applied=native');
     end
+    else if Assigned(FSelectionRange) then
+      Res.Success := ReplaceSelection(Typed)
     else
       Res.Success := WaitForModifiersReleased(MODIFIER_RELEASE_TIMEOUT) and
         (GetFocusedWindow = Request.FocusWnd) and not TypingContinued(Request) and

@@ -427,6 +427,8 @@ var
 begin
   Result := True;
   Remaining := Count;
+  if Remaining > 0 then
+    Sleep(KEY_INTERVAL_MS);
   while Remaining > 0 do
   begin
     FillChar(Inputs, SizeOf(Inputs), 0);
@@ -438,8 +440,9 @@ begin
     if SendInput(2, Inputs[0], SizeOf(TInput)) <> 2 then
       Exit(False);
     Dec(Remaining);
-    if Remaining > 0 then
-      Sleep(KEY_INTERVAL_MS);
+    // Let the target consume the final Backspace as well before the caller
+    // starts injecting replacement text.
+    Sleep(KEY_INTERVAL_MS);
   end;
 end;
 
