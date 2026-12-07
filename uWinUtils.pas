@@ -417,31 +417,29 @@ end;
 
 function SendBackspaces(Count: Integer): Boolean;
 const
-  MAX_KEYS_PER_BATCH = 64;
+  // Chromium/Electron editors can coalesce a batch of synthetic Backspace
+  // events and process only the last one.  Let the target consume each key
+  // before sending the next one, just as TypeUnicodeText does for characters.
+  KEY_INTERVAL_MS = 8;
 var
-  Inputs: array[0..MAX_KEYS_PER_BATCH * 2 - 1] of TInput;
-  BatchKeys, I, InputCount, Remaining: Integer;
+  Inputs: array[0..1] of TInput;
+  Remaining: Integer;
 begin
   Result := True;
   Remaining := Count;
   while Remaining > 0 do
   begin
-    BatchKeys := Remaining;
-    if BatchKeys > MAX_KEYS_PER_BATCH then
-      BatchKeys := MAX_KEYS_PER_BATCH;
-    InputCount := BatchKeys * 2;
     FillChar(Inputs, SizeOf(Inputs), 0);
-    for I := 0 to BatchKeys - 1 do
-    begin
-      Inputs[I * 2].Itype := INPUT_KEYBOARD;
-      Inputs[I * 2].ki.wVk := VK_BACK;
-      Inputs[I * 2].ki.dwExtraInfo := LS_INPUT_TAG;
-      Inputs[I * 2 + 1] := Inputs[I * 2];
-      Inputs[I * 2 + 1].ki.dwFlags := KEYEVENTF_KEYUP;
-    end;
-    if SendInput(InputCount, Inputs[0], SizeOf(TInput)) <> UINT(InputCount) then
+    Inputs[0].Itype := INPUT_KEYBOARD;
+    Inputs[0].ki.wVk := VK_BACK;
+    Inputs[0].ki.dwExtraInfo := LS_INPUT_TAG;
+    Inputs[1] := Inputs[0];
+    Inputs[1].ki.dwFlags := KEYEVENTF_KEYUP;
+    if SendInput(2, Inputs[0], SizeOf(TInput)) <> 2 then
       Exit(False);
-    Dec(Remaining, BatchKeys);
+    Dec(Remaining);
+    if Remaining > 0 then
+      Sleep(KEY_INTERVAL_MS);
   end;
 end;
 
