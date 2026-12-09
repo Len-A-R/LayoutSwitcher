@@ -962,6 +962,10 @@ object FormMain: TFormMain
         OnClick = mniClipboardClick
         Caption = #1058#1088#1072#1085#1089#1083#1080#1090#1077#1088#1072#1094#1080#1103
       end
+      object mniClipOcr: TMenuItem
+        OnClick = mniOcrImageClick
+        Caption = #1056#1072#1089#1087#1086#1079#1085#1072#1090#1100' '#1090#1077#1082#1089#1090' '#1085#1072' '#1080#1079#1086#1073#1088#1072#1078#1077#1085#1080#1080
+      end
     end
     object mniSeparator3: TMenuItem
       Caption = '-'

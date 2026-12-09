@@ -8,13 +8,13 @@ interface
 
 uses
   Winapi.Windows, Winapi.Messages,
-  System.SysUtils, System.Classes, System.Generics.Collections,
+  System.SysUtils, System.Classes, System.Types, System.Generics.Collections,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.ExtCtrls, Vcl.Menus,
   Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Grids, uProgramList, uAiExplain, uExplainWindow, uModernUI,
   uSettings, uGestureDetector, uOperationWorker, uConversionChain,
   uLayoutIndicator, uUpdateCheck, uUpdateProgress, uLayoutConverter, uTextTools, uTranslate,
   uDictation, uDictationPage, uAiText, uReadAloud, uVoicePage, uWindowWatch, uMouseHook,
-  uRadialMenu, uTouchpad;
+  uRadialMenu, uTouchpad, uImageOcr, uOcrPage, uScreenSnip;
 
 const
   INSTANCE_WINDOW_PROP = 'LayoutSwitcher.Instance.v2';
@@ -150,6 +150,7 @@ type
     mniClipUpper: TMenuItem;
     mniClipLower: TMenuItem;
     mniClipTranslit: TMenuItem;
+    mniClipOcr: TMenuItem;
     mniSeparator3: TMenuItem;
     btnReport: TButton;
     btnClose: TButton;
@@ -170,6 +171,7 @@ type
     procedure cbServiceChange(Sender: TObject);
     procedure edCorrectionsExit(Sender: TObject);
     procedure mniClipboardClick(Sender: TObject);
+    procedure mniOcrImageClick(Sender: TObject);
     procedure edProgramFilterChange(Sender: TObject);
     procedure chkProgramsCheckedOnlyClick(Sender: TObject);
     procedure sgProgramsDrawCell(Sender: TObject; ACol, ARow: Integer; Rect: TRect;
@@ -317,6 +319,11 @@ type
     // AI explanation window and the answer it waits for.
     FExplainWindow: TExplainWindow;
     FExplainSequence: Cardinal;
+    FImageOcrThread: TImageOcrThread;
+    FImageOcrSequence: Cardinal;
+    // "Recognize on screen" of the radial menu.
+    FSnip: TScreenSnip;
+    FSnipTimer: TTimer;
     // Dictation: recording and recognition, its settings page.
     FDictation: TDictation;
     FDictationPage: TDictationPage;
@@ -335,6 +342,8 @@ type
     tsDictation: TTabSheet;
     tsReadAloud: TTabSheet;
     FVoicePage: TVoicePage;
+    tsOcr: TTabSheet;
+    FOcrPage: TOcrPage;
     FReadAloudUnloadTimer: TTimer;
     // Recognized text waiting for a running operation to finish.
     FPendingDictation: string;
@@ -362,6 +371,9 @@ type
     FNav: TNavBar;
     FPageTitle: TLabel;
     FFlatReport: TFlatButton;
+    // "Support the project": the tray menu and the settings window.
+    mniSupport: TMenuItem;
+    FSupportLink: TLabel;
     FFlatClose: TFlatButton;
     FPrograms: TArray<TProgramEntry>;
     FVisiblePrograms: TArray<Integer>;
@@ -411,6 +423,7 @@ type
     procedure CreateDictationPage;
     procedure CreateReadAloudControls;
     procedure VoicePageChange(Sender: TObject);
+    procedure OcrPageChange(Sender: TObject);
     procedure ReadAloudUnload(Sender: TObject);
     // Source: the title of a watched window ('' for the selection).
     procedure StartReadAloud(const Text: string; const Source: string = '');
@@ -436,6 +449,14 @@ type
     procedure ApplyAiFromEdit;
     procedure StartExplain(const Text: string);
     procedure ExplainDone(Sender: TObject);
+    procedure ExplainRead(Sender: TObject; const Text: string);
+    procedure ExplainTranslate(Sender: TObject; const Text: string);
+    procedure ImageOcrDone(Sender: TObject);
+    procedure StartImageOcr(Preview: TBitmap; const Data: TBytes; const MimeType: string;
+      const Area: TRect);
+    procedure StartScreenSnip;
+    procedure SnipTimerTick(Sender: TObject);
+    procedure ScreenSnipDone(Sender: TObject; Area: TBitmap; const ScreenRect: TRect);
     procedure ExplainHidden(Sender: TObject);
     procedure SpeakTranslation(const Text: string);
     procedure SyncAutorunPath;
@@ -478,6 +499,9 @@ type
     procedure TryReadWatchQueue;
     procedure ForegroundChanged(Wnd: HWND);
     procedure CreateRadialControls;
+    procedure CreateOcrPage;
+    procedure CreateSupportMenu;
+    procedure SupportClick(Sender: TObject);
     procedure RadialModeChange(Sender: TObject);
     procedure TouchpadRadialClick(Sender: TObject);
     procedure TouchpadHold(Sender: TObject);
@@ -509,7 +533,7 @@ implementation
 uses
   System.DateUtils,
   Winapi.ShellAPI, Winapi.ShlObj,
-  Vcl.Imaging.pngimage, uTrayIconData,
+  Vcl.Imaging.pngimage, Vcl.Clipbrd, uTrayIconData,
   System.StrUtils,
   uDiagnostics, uWinUtils, uTaskAutorun, uLocale, uSettingsStore, uClipboardSnapshot,
   uSpellCheck, uInWordSwitch, Vcl.Themes, uSounds, uSpeechModels, uSpeechCloud;
@@ -531,6 +555,9 @@ const
   WM_LS_UPDATE_PROGRESS = WM_APP + 13;
   // From the middle mouse button hook (uMouseHook): WParam = RM_*.
   WM_LS_RADIAL = WM_APP + 14;
+  SUPPORT_URL = 'https://boosty.to/layoutswitcher';
+  // The radial menu item that is not a TLSAction.
+  RADIAL_TAG_SNIP = 1000;
   // The phrase typed since the last caret jump (spaces included).
   MAX_PHRASE_LEN = 300;
   TO_UNICODE_NO_STATE_CHANGE = 4;
@@ -703,6 +730,8 @@ begin
   CreateDictationPage;
   CreateReadAloudControls;
   CreateRadialControls;
+  CreateOcrPage;
+  CreateSupportMenu;
   // Before any window of the form exists: the layout is resized once.
   ModernizeSettingsWindow;
   ApplyLanguage;
@@ -782,6 +811,12 @@ begin
   FreeAndNil(FWatcher);
   StopReadAloud('exit');
   FreeAndNil(FReadAloud);
+  if Assigned(FImageOcrThread) then
+  begin
+    FImageOcrThread.OnTerminate := nil;
+    FImageOcrThread.WaitFor;
+    FreeAndNil(FImageOcrThread);
+  end;
   LSWTSUnRegisterSessionNotification(Handle);
   UnregisterRawInput;
   RestoreStickyKeysHotkey;
@@ -1105,6 +1140,14 @@ begin
   end;
   if (VK = VK_ESCAPE) and not IsKeyUp and (FRadial <> nil) and FRadial.Shown then
     CloseRadial;
+  // The frozen screens may not have the keyboard focus.
+  if (VK = VK_ESCAPE) and not IsKeyUp and (FSnip <> nil) and FSnip.Active then
+    TThread.ForceQueue(nil,
+      procedure
+      begin
+        if (FSnip <> nil) and FSnip.Active then
+          FSnip.Cancel;
+      end);
   // Esc cancels a dictation (the key still reaches the application); in
   // the dictation window Esc is its own key.
   if (VK = VK_ESCAPE) and not IsKeyUp and ((FDictation.State <> dsIdle) or FDictation.Busy) and
@@ -1962,6 +2005,7 @@ begin
     cbAiFix.ItemIndex := Ord(FSettings.GestureForAction(laAiFix));
     cbReadAloud.ItemIndex := Ord(FSettings.GestureForAction(laReadAloud));
     FVoicePage.Load(FSettings);
+    FOcrPage.Load(FSettings);
     FDictationPage.Load(FSettings);
     edDeepLKey.Text := FSettings.DeepLApiKey;
     cbTranslator.ItemIndex := FSettings.Translator;
@@ -2113,6 +2157,17 @@ var
 
 begin
   FUiTheme := CurrentUiTheme(True);
+  // The settings form uses its own palette.  VCL style services otherwise
+  // repaint standard controls with the system palette, which can turn both
+  // labels and text fields white on white after the form is shown again.
+  StyleElements := [];
+  pcMain.StyleElements := [];
+  TControlAccess(pcMain).Color := FUiTheme.Back;
+  for I := 0 to pcMain.PageCount - 1 do
+  begin
+    pcMain.Pages[I].StyleElements := [];
+    TControlAccess(pcMain.Pages[I]).Color := FUiTheme.Back;
+  end;
   // The modern font everywhere (Tahoma 8 of the form designer).
   Font.Name := ModernFontName;
   Font.Size := 9;
@@ -2120,11 +2175,34 @@ begin
     if Components[I] is TControl then
     begin
       Control := TControl(Components[I]);
+      TControlAccess(Control).StyleElements := [];
       if SameText(TControlAccess(Control).Font.Name, 'Tahoma') then
       begin
         TControlAccess(Control).Font.Name := Font.Name;
         if TControlAccess(Control).Font.Size = 8 then
           TControlAccess(Control).Font.Size := 9;
+      end;
+      if Control is TLabel then
+        TLabel(Control).Font.Color := FUiTheme.Text
+      else if Control is TCheckBox then
+      begin
+        TCheckBox(Control).Font.Color := FUiTheme.Text;
+        TCheckBox(Control).Color := FUiTheme.Back;
+      end
+      else if Control is TCustomEdit then
+      begin
+        TControlAccess(Control).Color := FUiTheme.Card;
+        TControlAccess(Control).Font.Color := FUiTheme.Text;
+      end
+      else if Control is TComboBox then
+      begin
+        TComboBox(Control).Color := FUiTheme.Card;
+        TComboBox(Control).Font.Color := FUiTheme.Text;
+      end
+      else if Control is TStringGrid then
+      begin
+        TStringGrid(Control).Color := FUiTheme.Card;
+        TStringGrid(Control).Font.Color := FUiTheme.Text;
       end;
     end;
   Color := FUiTheme.Footer;
@@ -2168,10 +2246,11 @@ begin
   FNav := TNavBar.Create(Self);
   FNav.Parent := Self;
   FNav.SetBounds(0, 0, S(NAV_WIDTH), ClientHeight);
-  FNav.Setup(pcMain, [#$E713, #$E765, #$E774, #$E8FB, #$E8AB, #$E753, #$E720, #$E767, #$E733],
-    FUiTheme);
   FNav.Title := 'LayoutSwitcher';
+  FNav.Setup(pcMain, [#$E713, #$E765, #$E774, #$E8FB, #$E8AB, #$E753, #$E720, #$E767, #$E91B, #$E733],
+    FUiTheme);
   FNav.OnChange := NavChange;
+  FNav.BringToFront;
 
   pcMain.SetBounds(S(NAV_WIDTH) + S(GAP), S(TITLE_HEIGHT), PageWidth, PageHeight);
 
@@ -2200,6 +2279,20 @@ begin
   FFlatReport.Font.Assign(Font);
   FFlatReport.SetBounds(FFlatClose.Left - S(8) - S(150), FFlatClose.Top, S(150), S(32));
   FFlatReport.OnClick := mniReportClick;
+
+  // On the left of the footer, opposite the buttons.
+  FSupportLink := TLabel.Create(Self);
+  FSupportLink.Parent := Self;
+  FSupportLink.ParentFont := False;
+  FSupportLink.Font.Assign(Font);
+  FSupportLink.Font.Color := FUiTheme.Accent;
+  FSupportLink.Transparent := True;
+  FSupportLink.Cursor := crHandPoint;
+  FSupportLink.ShowAccelChar := False;
+  FSupportLink.Caption := 'Boosty';
+  FSupportLink.Left := pcMain.Left + S(2);
+  FSupportLink.Top := FFlatClose.Top + (FFlatClose.Height - FSupportLink.Height) div 2;
+  FSupportLink.OnClick := SupportClick;
 
   ClientWidth := pcMain.Left + PageWidth + S(GAP);
   ClientHeight := FFlatClose.Top + FFlatClose.Height + S(16);
@@ -2924,6 +3017,8 @@ begin
     lblReadAloud.Caption := ActionName(laReadAloud);
     tsReadAloud.Caption := T('Чтение вслух', 'Read aloud');
     FVoicePage.ApplyLanguage;
+    tsOcr.Caption := T('Распознавание текста', 'Text recognition');
+    FOcrPage.ApplyLanguage;
     tsServices.Caption := T('Сервисы', 'Services');
     tsDictation.Caption := T('Диктовка', 'Dictation');
     FDictationPage.ApplyLanguage;
@@ -3056,6 +3151,7 @@ begin
     mniClipUpper.Caption := T('ВЕРХНИЙ регистр', 'UPPER case');
     mniClipLower.Caption := T('нижний регистр', 'lower case');
     mniClipTranslit.Caption := T('Транслитерация', 'Transliterate');
+    mniClipOcr.Caption := T('Распознать текст на изображении', 'Recognize text in image');
     mniPause15.Caption := T('Приостановить на 15 минут', 'Pause for 15 minutes');
     mniPause60.Caption := T('Приостановить на 1 час', 'Pause for 1 hour');
     mniPauseIndefinite.Caption := T('Приостановить до возобновления', 'Pause until resumed');
@@ -3064,6 +3160,9 @@ begin
     UpdateDownloadMenuCaption;
     mniReport.Caption := T('Собрать отчёт...', 'Create report...');
     mniDiagnostics.Caption := T('Открыть папку диагностики', 'Open diagnostics folder');
+    mniSupport.Caption := T('Поддержать проект ♥', 'Support the project ♥');
+    if FSupportLink <> nil then
+      FSupportLink.Caption := T('♥ Поддержать проект', '♥ Support the project');
     mniExit.Caption := T('Выход', 'Exit');
   finally
     FUpdatingControls := False;
@@ -4023,6 +4122,15 @@ function TFormMain.RadialItems: TArray<TRadialItem>;
       Result.Hint := T('без клавиши', 'no shortcut');
   end;
 
+  function SnipItem: TRadialItem;
+  begin
+    Result.Glyph := #$E7A8;
+    Result.Caption := T('С экрана', 'On screen');
+    Result.Title := T('Распознать на изображении', 'Recognize on screen');
+    Result.Hint := T('выделите область', 'select an area');
+    Result.Tag := RADIAL_TAG_SNIP;
+  end;
+
 begin
   // Clockwise from the top.
   Result := [
@@ -4033,7 +4141,8 @@ begin
     Item(#$E721, T('Найти', 'Search'), laWebSearch),
     Item(#$E8F2, T('Голосом', 'Voice edit'), laVoiceEdit),
     Item(#$E720, T('Диктовка', 'Dictate'), laDictate),
-    Item(#$E767, T('Прочитать', 'Read aloud'), laReadAloud)];
+    Item(#$E767, T('Прочитать', 'Read aloud'), laReadAloud),
+    SnipItem];
 end;
 
 procedure TFormMain.CloseRadial;
@@ -4053,6 +4162,12 @@ begin
   CloseRadial;
   if (Index < 0) or (Index > High(Items)) then
     Exit;
+  if Items[Index].Tag = RADIAL_TAG_SNIP then
+  begin
+    DiagnosticsLog('radial.run action=snip');
+    StartScreenSnip;
+    Exit;
+  end;
   Action := TLSAction(Items[Index].Tag);
   DiagnosticsLogFmt('radial.run action=%s', [ActionKeys[Action]]);
   // The window the user works in kept the focus: the action applies there.
@@ -4284,6 +4399,41 @@ begin
   if FUpdatingControls then
     Exit;
   FVoicePage.Save(FSettings);
+  ApplySettings;
+end;
+
+procedure TFormMain.CreateOcrPage;
+begin
+  // After "Read aloud", before "Exclusions".
+  tsOcr := TTabSheet.Create(Self);
+  tsOcr.PageControl := pcMain;
+  tsOcr.PageIndex := tsReadAloud.PageIndex + 1;
+  FOcrPage := TOcrPage.CreatePage(Self, tsOcr);
+  FOcrPage.OnChange := OcrPageChange;
+end;
+
+procedure TFormMain.CreateSupportMenu;
+var
+  Menu: TMenuItem;
+begin
+  // Above the separator before "Exit".
+  mniSupport := TMenuItem.Create(Self);
+  mniSupport.OnClick := SupportClick;
+  Menu := mniExit.Parent;
+  Menu.Insert(Menu.IndexOf(mniSeparator), mniSupport);
+end;
+
+procedure TFormMain.SupportClick(Sender: TObject);
+begin
+  DiagnosticsLog('support.open');
+  ShellExecute(0, 'open', SUPPORT_URL, nil, nil, SW_SHOWNORMAL);
+end;
+
+procedure TFormMain.OcrPageChange(Sender: TObject);
+begin
+  if FUpdatingControls then
+    Exit;
+  FOcrPage.Save(FSettings);
   ApplySettings;
 end;
 
@@ -4734,11 +4884,13 @@ begin
      (Pos('127.0.0.1', Service) > 0) then
     Exit;
   Result := MessageBox(0, PChar(Format(T(
-    'Выделенный или продиктованный текст будет отправляться сервису ИИ «%s» — только ' +
-    'когда вы сами вызываете объяснение, исправление или голосовую правку. Сервис ' +
+    'Выделенный текст, текст с изображения или продиктованный текст будет отправляться ' +
+    'сервису ИИ «%s» только когда вы сами вызываете объяснение, распознавание, исправление ' +
+    'или голосовую правку. Сервис ' +
     'выбирается на вкладке «Сервисы».' + sLineBreak + sLineBreak + 'Продолжить?',
-    'Selected or dictated text will be sent to the AI service "%s", only when you ' +
-    'ask for an explanation, a correction or a voice edit yourself. The service is ' +
+    'Selected text, image text or dictated text will be sent to the AI service "%s" ' +
+    'only when you ask for explanation, image recognition, correction or voice edit. ' +
+    'The service is ' +
     'chosen on the Services tab.' + sLineBreak + sLineBreak + 'Continue?'), [Service])),
     'LayoutSwitcher', MB_YESNO or MB_ICONQUESTION or MB_TOPMOST or MB_SETFOREGROUND) = IDYES;
   if Result then
@@ -4775,6 +4927,7 @@ var
   Thread: TAiExplainThread;
   Service: string;
 begin
+  Inc(FImageOcrSequence);
   Config := CurrentAiConfig;
   Service := AiServiceName(Config);
   if not EnsureAiConsent then
@@ -4783,6 +4936,8 @@ begin
   begin
     FExplainWindow := TExplainWindow.Create(Self);
     FExplainWindow.OnHide := ExplainHidden;
+    FExplainWindow.OnRead := ExplainRead;
+    FExplainWindow.OnTranslate := ExplainTranslate;
   end;
   // The previous answer is not read over the new question.
   if FReadAloudActive and FReadAloudExplain then
@@ -4832,6 +4987,43 @@ begin
     StopReadAloud('explain_closed');
 end;
 
+procedure TFormMain.ExplainRead(Sender: TObject; const Text: string);
+begin
+  StartReadAloud(Text);
+  FReadAloudExplain := FReadAloudActive;
+end;
+
+procedure TFormMain.ExplainTranslate(Sender: TObject; const Text: string);
+var
+  Sequence: Cardinal;
+  Key: string;
+begin
+  Inc(FSpeakTranslationSequence);
+  Sequence := FSpeakTranslationSequence;
+  Key := FSettings.DeepLApiKey;
+  TThread.CreateAnonymousThread(
+    procedure
+    var
+      Translated, Service, Error, Target: string;
+      Ok: Boolean;
+      Started: DWORD;
+    begin
+      Target := ChooseTranslationTarget(Text);
+      Started := GetTickCount;
+      Ok := TranslateOnline(Text, Target, Key, Translated, Service, Error);
+      TThread.Queue(nil,
+        procedure
+        begin
+          DiagnosticsLogFmt('translate.explain service=%s target=%s length=%d ms=%d ok=%s error=%s',
+            [Service, Target, Length(Text), GetTickCount - Started, BoolToStr(Ok, True), Error]);
+          if (Sequence <> FSpeakTranslationSequence) or not Ok or
+             (FExplainWindow = nil) or not FExplainWindow.Visible then
+            Exit;
+          FExplainWindow.ShowAnswer(Translated, GetTickCount - Started);
+        end);
+    end).Start;
+end;
+
 procedure TFormMain.SpeakTranslation(const Text: string);
 var
   Sequence: Cardinal;
@@ -4878,6 +5070,252 @@ begin
 end;
 
 { Clipboard }
+
+// Many programs copy a picture only as a bitmap (CF_DIB): it becomes a PNG.
+function ClipboardBitmapAsPng(out Data: TBytes): Boolean;
+var
+  Bitmap: TBitmap;
+  Png: TPngImage;
+  Stream: TBytesStream;
+begin
+  Result := False;
+  Data := nil;
+  if not Clipboard.HasFormat(CF_BITMAP) then
+    Exit;
+  Bitmap := TBitmap.Create;
+  Png := TPngImage.Create;
+  Stream := TBytesStream.Create;
+  try
+    try
+      Bitmap.Assign(Clipboard);
+      // Screenshots often carry a meaningless alpha channel.
+      Bitmap.PixelFormat := pf24bit;
+      Png.Assign(Bitmap);
+      Png.SaveToStream(Stream);
+      Data := Copy(Stream.Bytes, 0, Stream.Size);
+      Result := Length(Data) > 0;
+    except
+      on E: Exception do
+        DiagnosticsLogFmt('image.clipboard_bitmap error="%s"', [E.Message]);
+    end;
+  finally
+    Stream.Free;
+    Png.Free;
+    Bitmap.Free;
+  end;
+end;
+
+procedure TFormMain.mniOcrImageClick(Sender: TObject);
+var
+  MimeType: string;
+  Data: TBytes;
+  Picture: TWICImage;
+  Preview: TBitmap;
+  Stream: TBytesStream;
+begin
+  if not ReadClipboardImage(Handle, MimeType, Data) then
+  begin
+    if not ClipboardBitmapAsPng(Data) then
+    begin
+      ShowNotification('ocr', T(
+        'В буфере нет изображения. Сначала скопируйте изображение или снимок экрана.',
+        'The clipboard has no image. Copy an image or screenshot first.'));
+      Exit;
+    end;
+    MimeType := 'image/png';
+  end;
+  // The picture for the preview of the result window.
+  Preview := TBitmap.Create;
+  try
+    Picture := TWICImage.Create;
+    Stream := TBytesStream.Create(Data);
+    try
+      try
+        Picture.LoadFromStream(Stream);
+        Preview.Assign(Picture);
+      except
+        on E: Exception do
+        begin
+          DiagnosticsLogFmt('image.preview error="%s"', [E.Message]);
+          Preview.SetSize(1, 1);
+        end;
+      end;
+    finally
+      Stream.Free;
+      Picture.Free;
+    end;
+    StartImageOcr(Preview, Data, MimeType, TRect.Empty);
+  finally
+    Preview.Free;
+  end;
+end;
+
+procedure TFormMain.StartImageOcr(Preview: TBitmap; const Data: TBytes; const MimeType: string;
+  const Area: TRect);
+var
+  Config: TAiConfig;
+  Request: TImageOcrRequest;
+begin
+  if Assigned(FImageOcrThread) then
+  begin
+    ShowNotification('ocr', T('Предыдущее изображение ещё распознаётся.',
+      'The previous image is still being recognized.'));
+    Exit;
+  end;
+  Config := CurrentAiConfig;
+  Request := Default(TImageOcrRequest);
+  Request.Engine := FSettings.OcrEngine;
+  Request.AiConfig := Config;
+  Request.PromptLanguage := T('русский и английский', 'Russian and English');
+  Request.WindowsLanguage := FSettings.OcrWindowsLanguage;
+  Request.TesseractExe := FSettings.TesseractPath;
+  Request.TesseractLanguages := FSettings.TesseractLanguages;
+  case Request.Engine of
+    OCR_ENGINE_AI:
+      // Only the AI service sends the image out of the computer.
+      if not EnsureAiConsent then
+        Exit;
+    OCR_ENGINE_TESSERACT:
+      if not TesseractStatus(Request.TesseractExe, Request.TesseractLanguages).Ready then
+      begin
+        ShowNotification('ocr', T('Tesseract не готов: установите его или скачайте языки ' +
+          'на вкладке «Распознавание текста».', 'Tesseract is not ready: install it or ' +
+          'download the languages on the "Text recognition" tab.'));
+        ShowSettingsWindow;
+        pcMain.ActivePage := tsOcr;
+        NavChange(nil);
+        FNav.Invalidate;
+        Exit;
+      end;
+  end;
+  if FExplainWindow = nil then
+  begin
+    FExplainWindow := TExplainWindow.Create(Self);
+    FExplainWindow.OnHide := ExplainHidden;
+    FExplainWindow.OnRead := ExplainRead;
+    FExplainWindow.OnTranslate := ExplainTranslate;
+  end;
+  // A pending explanation or translation must not replace the text.
+  Inc(FExplainSequence);
+  Inc(FSpeakTranslationSequence);
+  if FReadAloudActive and FReadAloudExplain then
+    StopReadAloud('new_image');
+  FExplainWindow.StartImage(Preview, OcrEngineName(Request.Engine,
+    AiServiceName(Config) + ' · ' + EffectiveAiModel(Config)), Area);
+  Inc(FImageOcrSequence);
+  if FImageOcrSequence = 0 then
+    FImageOcrSequence := 1;
+  FImageOcrThread := TImageOcrThread.Create(Request, MimeType, Data, FImageOcrSequence);
+  FImageOcrThread.OnTerminate := ImageOcrDone;
+  FImageOcrThread.Start;
+  DiagnosticsLogFmt('image.ocr_start engine=%d provider=%d mime=%s bytes=%d',
+    [Request.Engine, Ord(Config.Provider), MimeType, Length(Data)]);
+end;
+
+procedure TFormMain.ImageOcrDone(Sender: TObject);
+var
+  Thread: TImageOcrThread;
+begin
+  // OnTerminate runs inside the thread's Synchronize: freeing the thread here
+  // waits for itself, and the main thread stops handling posted messages
+  // (no painting, Exit from the tray menu does nothing).  It is freed later.
+  Thread := TImageOcrThread(Sender);
+  if FImageOcrThread = Thread then
+    FImageOcrThread := nil;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      Thread.Free;
+    end);
+  DiagnosticsLogFmt('image.ocr_done ok=%s ms=%d error=%s',
+    [BoolToStr(Thread.Success, True), Thread.ElapsedMS, Thread.ErrorCode]);
+  // A newer request, or the window was closed meanwhile.
+  if (Thread.Sequence <> FImageOcrSequence) or (FExplainWindow = nil) or
+     not FExplainWindow.Visible then
+    Exit;
+  if not Thread.Success then
+  begin
+    FExplainWindow.ShowError(Thread.ErrorText);
+    Exit;
+  end;
+  FExplainWindow.ShowAnswer(Thread.Text, Thread.ElapsedMS);
+  if FSettings.ReadAloudResults then
+  begin
+    StartReadAloud(Thread.Text);
+    FReadAloudExplain := FReadAloudActive;
+  end;
+end;
+
+{ Text on the screen }
+
+procedure TFormMain.StartScreenSnip;
+begin
+  if FSnip = nil then
+  begin
+    FSnip := TScreenSnip.Create(Self);
+    FSnip.OnDone := ScreenSnipDone;
+  end;
+  if FSnip.Active then
+    Exit;
+  // The radial menu has to disappear from the screen first.
+  if FSnipTimer = nil then
+  begin
+    FSnipTimer := TTimer.Create(Self);
+    FSnipTimer.Interval := 150;
+    FSnipTimer.OnTimer := SnipTimerTick;
+  end;
+  FSnipTimer.Enabled := False;
+  FSnipTimer.Enabled := True;
+end;
+
+procedure TFormMain.SnipTimerTick(Sender: TObject);
+begin
+  FSnipTimer.Enabled := False;
+  if FSnip.Active then
+    Exit;
+  if FSnip.Start(CurrentUiTheme.Accent, T(
+    'Выделите область с текстом · Esc или правая кнопка — отмена',
+    'Select the area with text · Esc or right button to cancel')) then
+    DiagnosticsLog('snip.start')
+  else
+    DiagnosticsLog('snip.failed');
+end;
+
+procedure TFormMain.ScreenSnipDone(Sender: TObject; Area: TBitmap; const ScreenRect: TRect);
+var
+  Png: TPngImage;
+  Stream: TBytesStream;
+  Data: TBytes;
+begin
+  if Area = nil then
+  begin
+    DiagnosticsLog('snip.cancel');
+    Exit;
+  end;
+  try
+    DiagnosticsLogFmt('snip.done width=%d height=%d', [Area.Width, Area.Height]);
+    // Like Win+Shift+S: the area is also in the clipboard as a picture.
+    try
+      Clipboard.Assign(Area);
+    except
+      on E: Exception do
+        DiagnosticsLogFmt('snip.clipboard error="%s"', [E.Message]);
+    end;
+    Png := TPngImage.Create;
+    Stream := TBytesStream.Create;
+    try
+      Png.Assign(Area);
+      Png.SaveToStream(Stream);
+      Data := Copy(Stream.Bytes, 0, Stream.Size);
+    finally
+      Stream.Free;
+      Png.Free;
+    end;
+    StartImageOcr(Area, Data, 'image/png', ScreenRect);
+  finally
+    Area.Free;
+  end;
+end;
 
 procedure TFormMain.mniClipboardClick(Sender: TObject);
 var

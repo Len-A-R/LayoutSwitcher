@@ -50,8 +50,20 @@ const
   RESPONSE_TIMEOUT_MS = 10000;
 
 function ChooseTranslationTarget(const Text: string): string;
+var
+  C: Char;
+  Cyrillic, Latin: Integer;
 begin
-  if ContainsCyrillic(Text) then
+  // By the majority of letters: a stray Cyrillic letter (OCR confuses
+  // "р" and "p") does not turn an English text into "Russian".
+  Cyrillic := 0;
+  Latin := 0;
+  for C in Text do
+    case C of
+      #$0400..#$04FF: Inc(Cyrillic);
+      'A'..'Z', 'a'..'z': Inc(Latin);
+    end;
+  if (Cyrillic > 0) and (Cyrillic >= Latin) then
     Result := 'en'
   else
     Result := 'ru';

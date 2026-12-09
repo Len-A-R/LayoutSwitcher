@@ -143,6 +143,11 @@ jobs:
           draft: true
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.version.outputs.version) }}
           name: LayoutSwitcher ${{ steps.version.outputs.version }}
+          body: |
+            <!-- What is new in this version: above the line. -->
+
+            ---
+            ♥ LayoutSwitcher бесплатный. Поддержать развитие: https://boosty.to/layoutswitcher
           files: |
             dist/LayoutSwitcher-Setup-${{ steps.version.outputs.version }}.exe
             dist/LayoutSwitcher-${{ steps.version.outputs.version }}-x64.exe

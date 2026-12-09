@@ -99,6 +99,13 @@ type
     RadialMenuMode: Integer;
     // Three fingers held on a precision touchpad open the radial menu.
     TouchpadRadialMenu: Boolean;
+    // Text in an image (clipboard menu): OCR_ENGINE_* below; the language of
+    // Windows OCR ('' = the languages of the user profile, else a BCP-47
+    // tag); tesseract.exe ('' = found in the usual places) and its languages.
+    OcrEngine: Integer;
+    OcrWindowsLanguage: string;
+    TesseractPath: string;
+    TesseractLanguages: string;
     AutoSwitchExceptions: TArray<string>;
     // Programs where only the manual actions work (code editors, terminals).
     NoAutoCorrectProcesses: TArray<string>;
@@ -133,6 +140,10 @@ const
   // 8: voice edit got Shift+Scroll Lock, "fix the text (AI)" Shift+Pause.
   // 9: reading aloud got Alt+Scroll Lock.
   CURRENT_SETTINGS_VERSION = 9;
+  OCR_ENGINE_WINDOWS = 0;
+  OCR_ENGINE_TESSERACT = 1;
+  OCR_ENGINE_AI = 2;
+  DEFAULT_TESSERACT_LANGUAGES = 'rus+eng';
   STARTUP_VALUE_NAME = 'LayoutSwitcher';
 
   ActionKeys: array[TLSAction] of string = (
@@ -254,6 +265,10 @@ const
   VALUE_READ_ALOUD_RESULTS = 'ReadAloudResults';
   VALUE_RADIAL_MENU_MODE = 'RadialMenuMode';
   VALUE_TOUCHPAD_RADIAL_MENU = 'TouchpadRadialMenu';
+  VALUE_OCR_ENGINE = 'OcrEngine';
+  VALUE_OCR_WINDOWS_LANGUAGE = 'OcrWindowsLanguage';
+  VALUE_TESSERACT_PATH = 'TesseractPath';
+  VALUE_TESSERACT_LANGUAGES = 'TesseractLanguages';
   VALUE_CUSTOM_PROGRAMS = 'CustomPrograms';
   VALUE_AUTO_SWITCH_EXCEPTIONS = 'AutoSwitchExceptions';
   VALUE_NO_AUTOCORRECT = 'NoAutoCorrectProcesses';
@@ -340,6 +355,10 @@ begin
   Result.ReadAloudResults := True;
   Result.RadialMenuMode := 1;
   Result.TouchpadRadialMenu := True;
+  Result.OcrEngine := OCR_ENGINE_WINDOWS;
+  Result.OcrWindowsLanguage := '';
+  Result.TesseractPath := '';
+  Result.TesseractLanguages := DEFAULT_TESSERACT_LANGUAGES;
 end;
 
 function ActionName(Action: TLSAction): string;
@@ -717,6 +736,15 @@ begin
       Result.RadialMenuMode := 1;
     Result.TouchpadRadialMenu := Store.ReadBool(VALUE_TOUCHPAD_RADIAL_MENU,
       Result.TouchpadRadialMenu);
+    Result.OcrEngine := Store.ReadInteger(VALUE_OCR_ENGINE, Result.OcrEngine);
+    if (Result.OcrEngine < OCR_ENGINE_WINDOWS) or (Result.OcrEngine > OCR_ENGINE_AI) then
+      Result.OcrEngine := OCR_ENGINE_WINDOWS;
+    Result.OcrWindowsLanguage := Trim(Store.ReadString(VALUE_OCR_WINDOWS_LANGUAGE, ''));
+    Result.TesseractPath := Trim(Store.ReadString(VALUE_TESSERACT_PATH, ''));
+    Result.TesseractLanguages := Trim(Store.ReadString(VALUE_TESSERACT_LANGUAGES,
+      Result.TesseractLanguages));
+    if Result.TesseractLanguages = '' then
+      Result.TesseractLanguages := DEFAULT_TESSERACT_LANGUAGES;
     Result.CustomPrograms := ParseProcessList(Store.ReadString(VALUE_CUSTOM_PROGRAMS, ''));
     if Store.ValueExists(VALUE_AUTO_SWITCH_EXCEPTIONS) then
       Result.AutoSwitchExceptions := ParseWordList(
@@ -797,6 +825,10 @@ begin
     Store.WriteBool(VALUE_READ_ALOUD_RESULTS, Settings.ReadAloudResults);
     Store.WriteInteger(VALUE_RADIAL_MENU_MODE, Settings.RadialMenuMode);
     Store.WriteBool(VALUE_TOUCHPAD_RADIAL_MENU, Settings.TouchpadRadialMenu);
+    Store.WriteInteger(VALUE_OCR_ENGINE, Settings.OcrEngine);
+    Store.WriteString(VALUE_OCR_WINDOWS_LANGUAGE, Settings.OcrWindowsLanguage);
+    Store.WriteString(VALUE_TESSERACT_PATH, Settings.TesseractPath);
+    Store.WriteString(VALUE_TESSERACT_LANGUAGES, Settings.TesseractLanguages);
     Store.WriteString(VALUE_CUSTOM_PROGRAMS, ProcessListToText(Settings.CustomPrograms));
     Store.WriteString(VALUE_AUTO_SWITCH_EXCEPTIONS,
       string.Join('; ', Settings.AutoSwitchExceptions));
