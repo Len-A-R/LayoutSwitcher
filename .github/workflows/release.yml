@@ -149,6 +149,8 @@ jobs:
 
             ---
             ♥ LayoutSwitcher бесплатный. Поддержать развитие: https://boosty.to/layoutswitcher
+
+            [Code signing policy](https://github.com/Len-A-R/LayoutSwitcher#code-signing-policy) · [Privacy policy](https://github.com/Len-A-R/LayoutSwitcher#privacy-policy)
           files: |
             dist/LayoutSwitcher-Setup-${{ steps.version.outputs.version }}.exe
             dist/LayoutSwitcher-${{ steps.version.outputs.version }}-x64.exe

@@ -45,19 +45,24 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Languages]
-Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
-Name: "english"; MessagesFile: "compiler:Default.isl"
+; The privacy notice is shown before installing (SignPath Foundation
+; conditions: the automatic update check is described and can be turned off).
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"; InfoBeforeFile: "privacy-ru.txt"
+Name: "english"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "privacy-en.txt"
 
 [CustomMessages]
 russian.CloseApp=LayoutSwitcher запущен. Закройте его (значок в трее → «Выход») и нажмите «Повтор».
 english.CloseApp=LayoutSwitcher is running. Close it (tray icon → Exit) and click Retry.
 russian.AutostartTask=Запускать при входе в Windows
 english.AutostartTask=Start with Windows
+russian.UpdateCheckTask=Проверять наличие новой версии раз в день (запрос к api.github.com)
+english.UpdateCheckTask=Check for a new version once a day (a request to api.github.com)
 russian.RemoveSettings=Удалить также настройки и журналы диагностики LayoutSwitcher?
 english.RemoveSettings=Also remove the LayoutSwitcher settings and diagnostic logs?
 
 [Tasks]
 Name: "autostart"; Description: "{cm:AutostartTask}"
+Name: "updatecheck"; Description: "{cm:UpdateCheckTask}"
 
 [Files]
 Source: "..\Win64\Release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion; Check: Is64BitInstallMode
@@ -72,6 +77,11 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 [Registry]
 ; The same value the program writes itself when autorun is enabled.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; Tasks: autostart
+; The choice of the update check page, as the program's own setting
+; (TRegistry.WriteBool: REG_DWORD).  An update started from the program
+; keeps what the user set there.
+Root: HKCU; Subkey: "Software\LayoutSwitcher"; ValueType: dword; ValueName: "CheckForUpdates"; ValueData: "1"; Tasks: updatecheck; Check: not IsUpdateRun
+Root: HKCU; Subkey: "Software\LayoutSwitcher"; ValueType: dword; ValueName: "CheckForUpdates"; ValueData: "0"; Tasks: not updatecheck; Check: not IsUpdateRun
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

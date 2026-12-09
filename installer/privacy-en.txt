@@ -1,0 +1,16 @@
+﻿LayoutSwitcher: privacy
+
+Typed text is never stored or sent anywhere. This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+On its own, without your action, the program goes online in one case only:
+  * Update check: once a day it asks api.github.com for the description of the latest release. Only the standard data of an HTTP request and the program version are sent. You can turn the check off on the next page or later in the settings (General tab).
+
+Only on your gesture and after a one-time consent:
+  * translation - Google Translate or DeepL;
+  * explaining and fixing text, recognizing an image with AI - the AI service you chose (Pollinations.ai by default);
+  * cloud dictation - the service you chose (Groq by default).
+
+On the computer, offline: dictation with a local model, reading aloud, text recognition with Windows OCR and Tesseract, spell checking. Models, voices and Tesseract are downloaded only when you click the button.
+
+Full privacy policy:
+https://github.com/Len-A-R/LayoutSwitcher#privacy-policy
