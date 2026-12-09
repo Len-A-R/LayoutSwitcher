@@ -81,15 +81,17 @@ PackageUrl: $Repo
 License: MIT
 LicenseUrl: $Repo/blob/master/LICENSE
 Copyright: Copyright (c) 2026 Len-A-R
-ShortDescription: Fixes text typed in the wrong keyboard layout (Russian/English) and changes its case.
-Description: A double Shift fixes a word or phrase typed in the wrong keyboard layout. Automatic layout switching (also while typing), typo correction, sentence capitals, case changes, transliteration, templates, translation and web search of the selection.
+ShortDescription: Keyboard layout switcher that also fixes typos, translates, recognizes text on the screen, dictates and reads aloud.
+Description: A double Shift fixes a word or phrase typed in the wrong keyboard layout (Russian/English); automatic layout switching, also while typing. Typo and case correction, transliteration, templates, translation in place and web search of the selection. Text recognition in any screen area (Windows OCR or Tesseract, offline), offline voice dictation and neural text-to-speech, optional AI actions with a provider of your choice. Radial menu under the mouse wheel and the touchpad. Typed text is never stored or sent anywhere.
 Moniker: layoutswitcher
 Tags:
 - keyboard
 - keyboard-layout
 - layout-switcher
 - punto-switcher
+- ocr
 - russian
+- text-to-speech
 - typo
 ReleaseNotesUrl: $Repo/releases/tag/$Tag
 ManifestType: defaultLocale
@@ -104,12 +106,13 @@ PackageLocale: ru-RU
 Publisher: Len-A-R Soft
 PackageName: LayoutSwitcher
 License: MIT
-ShortDescription: Исправление текста, набранного в неправильной раскладке, и смена регистра.
-Description: Двойной Shift исправляет слово или фразу, набранные не в той раскладке; автопереключение раскладки (в том числе во время набора), исправление опечаток, заглавная буква в начале предложения, смена регистра, транслитерация, шаблоны, перевод и поиск выделенного.
+ShortDescription: Переключатель раскладки, который исправляет опечатки, переводит, распознаёт текст с экрана, диктует и читает вслух.
+Description: Двойной Shift исправляет слово или фразу, набранные не в той раскладке; автопереключение раскладки, в том числе во время набора. Исправление опечаток и регистра, транслитерация, шаблоны, перевод прямо в поле ввода и поиск выделенного. Распознавание текста в любой области экрана (Windows OCR или Tesseract, без интернета), голосовой ввод и чтение вслух нейросетевым голосом без интернета, действия ИИ с сервисом на ваш выбор. Круговое меню под колёсиком мыши и на тачпаде. Набранный текст не сохраняется и никуда не отправляется.
 Tags:
 - клавиатура
 - раскладка
 - punto-switcher
+- распознавание-текста
 - russian
 ReleaseNotesUrl: $Repo/releases/tag/$Tag
 ManifestType: locale

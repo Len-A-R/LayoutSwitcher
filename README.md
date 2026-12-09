@@ -617,7 +617,7 @@ Clipboard fallback не выполняется, если:
 
 ### Подпись через SignPath (GitHub Actions)
 
-`.github\workflows\release.yml` собирает релиз по тегу `v*` на собственном раннере Windows с RAD Studio (метки `self-hosted`, `windows`, `delphi`): сборка и тесты → подпись `LS.exe` (x64 и x86) в SignPath → установщик → подпись установщика → манифесты winget из подписанного установщика → черновик релиза на GitHub с файлами. Конфигурации артефактов SignPath лежат в `.signpath\artifact-configurations\`. Однократная настройка (заявка в SignPath Foundation, раннер, секреты) описана в [docs/SIGNING.md](docs/SIGNING.md).
+`.github\workflows\release.yml` собирает релиз по ручному запуску (Actions → Release → Run workflow на теге версии) на собственном раннере Windows с RAD Studio (метки `self-hosted`, `windows`, `delphi`): сборка и тесты → подпись `LS.exe` (x64 и x86) в SignPath → установщик → подпись установщика → манифесты winget из подписанного установщика → черновик релиза на GitHub с файлами. Конфигурации артефактов SignPath лежат в `.signpath\artifact-configurations\`. Однократная настройка (заявка в SignPath Foundation, раннер, секреты) описана в [docs/SIGNING.md](docs/SIGNING.md).
 
 ### Подпись внутри организации (самоподписанный сертификат)
 
