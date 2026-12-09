@@ -371,6 +371,9 @@ type
     FNav: TNavBar;
     FPageTitle: TLabel;
     FFlatReport: TFlatButton;
+    // "Support the project": the tray menu and the settings window.
+    mniSupport: TMenuItem;
+    FSupportLink: TLabel;
     FFlatClose: TFlatButton;
     FPrograms: TArray<TProgramEntry>;
     FVisiblePrograms: TArray<Integer>;
@@ -497,6 +500,8 @@ type
     procedure ForegroundChanged(Wnd: HWND);
     procedure CreateRadialControls;
     procedure CreateOcrPage;
+    procedure CreateSupportMenu;
+    procedure SupportClick(Sender: TObject);
     procedure RadialModeChange(Sender: TObject);
     procedure TouchpadRadialClick(Sender: TObject);
     procedure TouchpadHold(Sender: TObject);
@@ -550,6 +555,7 @@ const
   WM_LS_UPDATE_PROGRESS = WM_APP + 13;
   // From the middle mouse button hook (uMouseHook): WParam = RM_*.
   WM_LS_RADIAL = WM_APP + 14;
+  SUPPORT_URL = 'https://boosty.to/layoutswitcher';
   // The radial menu item that is not a TLSAction.
   RADIAL_TAG_SNIP = 1000;
   // The phrase typed since the last caret jump (spaces included).
@@ -725,6 +731,7 @@ begin
   CreateReadAloudControls;
   CreateRadialControls;
   CreateOcrPage;
+  CreateSupportMenu;
   // Before any window of the form exists: the layout is resized once.
   ModernizeSettingsWindow;
   ApplyLanguage;
@@ -2273,6 +2280,20 @@ begin
   FFlatReport.SetBounds(FFlatClose.Left - S(8) - S(150), FFlatClose.Top, S(150), S(32));
   FFlatReport.OnClick := mniReportClick;
 
+  // On the left of the footer, opposite the buttons.
+  FSupportLink := TLabel.Create(Self);
+  FSupportLink.Parent := Self;
+  FSupportLink.ParentFont := False;
+  FSupportLink.Font.Assign(Font);
+  FSupportLink.Font.Color := FUiTheme.Accent;
+  FSupportLink.Transparent := True;
+  FSupportLink.Cursor := crHandPoint;
+  FSupportLink.ShowAccelChar := False;
+  FSupportLink.Caption := 'Boosty';
+  FSupportLink.Left := pcMain.Left + S(2);
+  FSupportLink.Top := FFlatClose.Top + (FFlatClose.Height - FSupportLink.Height) div 2;
+  FSupportLink.OnClick := SupportClick;
+
   ClientWidth := pcMain.Left + PageWidth + S(GAP);
   ClientHeight := FFlatClose.Top + FFlatClose.Height + S(16);
   FNav.Height := ClientHeight;
@@ -3139,6 +3160,9 @@ begin
     UpdateDownloadMenuCaption;
     mniReport.Caption := T('Собрать отчёт...', 'Create report...');
     mniDiagnostics.Caption := T('Открыть папку диагностики', 'Open diagnostics folder');
+    mniSupport.Caption := T('Поддержать проект ♥', 'Support the project ♥');
+    if FSupportLink <> nil then
+      FSupportLink.Caption := T('♥ Поддержать проект', '♥ Support the project');
     mniExit.Caption := T('Выход', 'Exit');
   finally
     FUpdatingControls := False;
@@ -4386,6 +4410,23 @@ begin
   tsOcr.PageIndex := tsReadAloud.PageIndex + 1;
   FOcrPage := TOcrPage.CreatePage(Self, tsOcr);
   FOcrPage.OnChange := OcrPageChange;
+end;
+
+procedure TFormMain.CreateSupportMenu;
+var
+  Menu: TMenuItem;
+begin
+  // Above the separator before "Exit".
+  mniSupport := TMenuItem.Create(Self);
+  mniSupport.OnClick := SupportClick;
+  Menu := mniExit.Parent;
+  Menu.Insert(Menu.IndexOf(mniSeparator), mniSupport);
+end;
+
+procedure TFormMain.SupportClick(Sender: TObject);
+begin
+  DiagnosticsLog('support.open');
+  ShellExecute(0, 'open', SUPPORT_URL, nil, nil, SW_SHOWNORMAL);
 end;
 
 procedure TFormMain.OcrPageChange(Sender: TObject);
