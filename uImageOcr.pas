@@ -98,7 +98,7 @@ function TesseractDownloadSizeMB(const Languages: TArray<string>): Integer;
 implementation
 
 uses
-  System.IOUtils, System.Math, System.Net.HttpClient, System.Net.URLClient, System.JSON,
+  System.IOUtils, System.Math, System.Net.HttpClient, System.Net.URLClient, System.NetConsts, System.JSON,
   System.Win.ComObj, Winapi.ActiveX, Winapi.ShellAPI, Winapi.Wincodec, Winapi.WinRT, Winapi.CommonTypes,
   Winapi.Foundation, Winapi.Globalization, Winapi.Storage.Streams, Winapi.GraphicsRT,
   Winapi.Media, uSettings, uLocale, uDiagnostics;
