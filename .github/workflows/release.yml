@@ -10,9 +10,10 @@
 
 name: Release
 
+# Started by hand (Actions -> Release -> Run workflow, the tag of the
+# version as the ref): a pushed tag does not start it, so releases built
+# locally leave no run waiting for the self-hosted runner.
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
