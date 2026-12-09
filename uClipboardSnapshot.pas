@@ -64,6 +64,9 @@ const
 function OpenClipboardWithRetry(Owner: HWND; TimeoutMS: DWORD): Boolean;
 function WaitForClipboardChange(OldSequence, TimeoutMS: DWORD): Boolean;
 function ReadClipboardText(Owner: HWND): string;
+// Reads a PNG/JPEG image placed in the clipboard by a screenshot tool or
+// image editor.  The returned bytes are a complete encoded image.
+function ReadClipboardImage(Owner: HWND; out MimeType: string; out Data: TBytes): Boolean;
 // Replaces the clipboard contents with plain text.
 function WriteClipboardText(Owner: HWND; const Text: string): Boolean;
 
@@ -123,6 +126,62 @@ begin
     finally
       GlobalUnlock(DataHandle);
     end;
+  finally
+    CloseClipboard;
+  end;
+end;
+
+function ReadClipboardImage(Owner: HWND; out MimeType: string;
+  out Data: TBytes): Boolean;
+var
+  PngFormat, JfifFormat, JpegFormat, FormatID: UINT;
+  DataHandle: HGLOBAL;
+  Buffer: Pointer;
+  Size: NativeUInt;
+begin
+  Result := False;
+  MimeType := '';
+  Data := nil;
+  PngFormat := RegisterClipboardFormat('PNG');
+  JfifFormat := RegisterClipboardFormat('JFIF');
+  JpegFormat := RegisterClipboardFormat('JPEG');
+  if not OpenClipboardWithRetry(Owner, CLIPBOARD_OPEN_TIMEOUT) then
+    Exit;
+  try
+    FormatID := 0;
+    if IsClipboardFormatAvailable(PngFormat) then
+    begin
+      FormatID := PngFormat;
+      MimeType := 'image/png';
+    end
+    else if IsClipboardFormatAvailable(JfifFormat) then
+    begin
+      FormatID := JfifFormat;
+      MimeType := 'image/jpeg';
+    end
+    else if IsClipboardFormatAvailable(JpegFormat) then
+    begin
+      FormatID := JpegFormat;
+      MimeType := 'image/jpeg';
+    end;
+    if FormatID = 0 then
+      Exit;
+    DataHandle := GetClipboardData(FormatID);
+    if DataHandle = 0 then
+      Exit;
+    Size := GlobalSize(DataHandle);
+    if (Size = 0) or (Size > MAX_CLIPBOARD_IMAGE_SNAPSHOT_BYTES) then
+      Exit;
+    Buffer := GlobalLock(DataHandle);
+    if Buffer = nil then
+      Exit;
+    try
+      SetLength(Data, Size);
+      Move(Buffer^, Data[0], Size);
+    finally
+      GlobalUnlock(DataHandle);
+    end;
+    Result := Length(Data) > 0;
   finally
     CloseClipboard;
   end;

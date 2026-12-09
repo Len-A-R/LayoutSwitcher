@@ -54,6 +54,10 @@ function ParseOpenAIResponse(const Json: string; out Answer, Error: string): Boo
 // Error is a short code for the log plus a description for the window.
 function AskAi(const Config: TAiConfig; const System, User: string;
   out Answer, ErrorCode, ErrorText: string): Boolean;
+// Sends an image to a vision-capable provider and returns plain text.  The
+// prompt is kept separate so OCR callers can require an exact transcription.
+function AskAiVision(const Config: TAiConfig; const System, User, MimeType: string;
+  const ImageData: TBytes; out Answer, ErrorCode, ErrorText: string): Boolean;
 
 type
   TAiExplainThread = class(TThread)
@@ -78,7 +82,7 @@ implementation
 
 uses
   Winapi.Windows, System.JSON, System.NetConsts, System.Generics.Collections,
-  System.StrUtils,
+  System.StrUtils, System.NetEncoding,
   System.Net.HttpClient, System.Net.URLClient,
   uWinUtils, uLocale;
 
@@ -425,6 +429,176 @@ begin
         ErrorText := T('Сервис ИИ вернул пустой или непонятный ответ.',
           'The AI service returned an empty or unexpected answer.') +
           IfThen(Error.Length > 20, sLineBreak + sLineBreak + Error, '');
+    end;
+  finally
+    Source.Free;
+    Client.Free;
+  end;
+end;
+
+function BuildClaudeVisionBody(const Model, System, User, MimeType,
+  Image64: string): string;
+var
+  Body, Message, Image, Source, OutputConfig: TJSONObject;
+  Messages, Content: TJSONArray;
+begin
+  Body := TJSONObject.Create;
+  try
+    Body.AddPair('model', Model);
+    Body.AddPair('max_tokens', TJSONNumber.Create(8000));
+    Body.AddPair('system', System);
+    OutputConfig := TJSONObject.Create;
+    OutputConfig.AddPair('effort', 'low');
+    Body.AddPair('output_config', OutputConfig);
+    Messages := TJSONArray.Create;
+    Message := TJSONObject.Create;
+    Message.AddPair('role', 'user');
+    Content := TJSONArray.Create;
+    Content.AddElement(TJSONObject.Create.AddPair('type', 'text')
+      .AddPair('text', User));
+    Image := TJSONObject.Create;
+    Image.AddPair('type', 'image');
+    Source := TJSONObject.Create;
+    Source.AddPair('type', 'base64');
+    Source.AddPair('media_type', MimeType);
+    Source.AddPair('data', Image64);
+    Image.AddPair('source', Source);
+    Content.AddElement(Image);
+    Message.AddPair('content', Content);
+    Messages.AddElement(Message);
+    Body.AddPair('messages', Messages);
+    Body.AddPair('fallbacks', 'default');
+    Result := Body.ToJSON;
+  finally
+    Body.Free;
+  end;
+end;
+
+function BuildOpenAIVisionBody(const Model, System, User, MimeType,
+  Image64: string): string;
+var
+  Body, Message, Image, ImageUrl: TJSONObject;
+  Messages, Content: TJSONArray;
+begin
+  Body := TJSONObject.Create;
+  try
+    Body.AddPair('model', Model);
+    Messages := TJSONArray.Create;
+    Message := TJSONObject.Create;
+    Message.AddPair('role', 'system');
+    Message.AddPair('content', System);
+    Messages.AddElement(Message);
+    Message := TJSONObject.Create;
+    Message.AddPair('role', 'user');
+    Content := TJSONArray.Create;
+    Content.AddElement(TJSONObject.Create.AddPair('type', 'text')
+      .AddPair('text', User));
+    Image := TJSONObject.Create;
+    Image.AddPair('type', 'image_url');
+    ImageUrl := TJSONObject.Create;
+    ImageUrl.AddPair('url', 'data:' + MimeType + ';base64,' + Image64);
+    Image.AddPair('image_url', ImageUrl);
+    Content.AddElement(Image);
+    Message.AddPair('content', Content);
+    Messages.AddElement(Message);
+    Body.AddPair('messages', Messages);
+    Result := Body.ToJSON;
+  finally
+    Body.Free;
+  end;
+end;
+
+function AskAiVision(const Config: TAiConfig; const System, User, MimeType: string;
+  const ImageData: TBytes; out Answer, ErrorCode, ErrorText: string): Boolean;
+var
+  Client: THTTPClient;
+  Source: TStringStream;
+  Reply: IHTTPResponse;
+  Url, Body, Error, Encoded: string;
+  Headers: TNetHeaders;
+begin
+  Result := False;
+  Answer := '';
+  ErrorCode := '';
+  ErrorText := '';
+  if Length(ImageData) = 0 then
+  begin
+    ErrorCode := 'empty_image';
+    ErrorText := T('Изображение пустое.', 'The image is empty.');
+    Exit;
+  end;
+  Encoded := TNetEncoding.Base64.EncodeBytesToString(ImageData);
+  case Config.Provider of
+    apClaude:
+      begin
+        if Trim(Config.ApiKey) = '' then
+        begin
+          ErrorCode := 'no_key';
+          ErrorText := T('Для Claude нужен ключ API.', 'Claude needs an API key.');
+          Exit;
+        end;
+        Url := CLAUDE_URL;
+        Body := BuildClaudeVisionBody(EffectiveAiModel(Config), System, User,
+          MimeType, Encoded);
+        Headers := [TNetHeader.Create('x-api-key', Trim(Config.ApiKey)),
+          TNetHeader.Create('anthropic-version', CLAUDE_VERSION),
+          TNetHeader.Create('anthropic-beta', CLAUDE_FALLBACK_BETA)];
+      end;
+    apOpenAI:
+      begin
+        Url := OpenAIChatUrl(Config.BaseUrl);
+        // The OpenAI-compatible schema expects a data URL in image_url.
+        Body := BuildOpenAIVisionBody(EffectiveAiModel(Config), System, User,
+          MimeType, Encoded);
+        if Trim(Config.ApiKey) <> '' then
+          Headers := [TNetHeader.Create('Authorization', 'Bearer ' + Trim(Config.ApiKey))]
+        else
+          Headers := nil;
+      end;
+  else
+    begin
+      ErrorCode := 'vision_unsupported';
+      ErrorText := T('Бесплатный сервис ИИ не поддерживает распознавание изображений. ' +
+        'Выберите Claude или OpenAI-compatible с vision-моделью на вкладке «Сервисы».',
+        'The free AI service does not support image recognition. Choose Claude or an ' +
+        'OpenAI-compatible vision model on the Services tab.');
+      Exit;
+    end;
+  end;
+  Client := THTTPClient.Create;
+  Source := TStringStream.Create(Body, TEncoding.UTF8);
+  try
+    Client.ConnectionTimeout := CONNECT_TIMEOUT_MS;
+    Client.ResponseTimeout := RESPONSE_TIMEOUT_MS;
+    Client.UserAgent := 'LayoutSwitcher/' + GetExecutableVersion;
+    Client.ContentType := 'application/json';
+    try
+      Reply := Client.Post(Url, Source, nil, Headers);
+    except
+      on E: Exception do
+      begin
+        ErrorCode := 'network_' + E.ClassName;
+        ErrorText := T('Не удалось связаться с сервисом ИИ.',
+          'Could not reach the AI service.');
+        Exit;
+      end;
+    end;
+    Body := Reply.ContentAsString(TEncoding.UTF8);
+    if Reply.StatusCode <> 200 then
+    begin
+      ErrorCode := Format('http_%d', [Reply.StatusCode]);
+      ErrorText := DescribeHttpError(Config.Provider, Reply.StatusCode, Body);
+      Exit;
+    end;
+    if Config.Provider = apClaude then
+      Result := ParseClaudeResponse(Body, Answer, Error)
+    else
+      Result := ParseOpenAIResponse(Body, Answer, Error);
+    if not Result then
+    begin
+      ErrorCode := Error;
+      ErrorText := T('Сервис ИИ вернул пустой или непонятный ответ.',
+        'The AI service returned an empty or unexpected answer.');
     end;
   finally
     Source.Free;

@@ -165,6 +165,9 @@
         <DCCReference Include="uSounds.pas"/>
         <DCCReference Include="uModernUI.pas"/>
         <DCCReference Include="uAiExplain.pas"/>
+        <DCCReference Include="uImageOcr.pas"/>
+        <DCCReference Include="uOcrPage.pas"/>
+        <DCCReference Include="uScreenSnip.pas"/>
         <DCCReference Include="uExplainWindow.pas"/>
         <DCCReference Include="uAiText.pas"/>
         <DCCReference Include="uSpeechModels.pas"/>

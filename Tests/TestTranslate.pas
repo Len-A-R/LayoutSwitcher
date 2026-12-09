@@ -212,6 +212,9 @@ begin
   Assert.AreEqual('en', ChooseTranslationTarget('Привет, мир'));
   Assert.AreEqual('ru', ChooseTranslationTarget('Hello world'));
   Assert.AreEqual('ru', ChooseTranslationTarget('Guten Tag'));
+  // OCR noise: a few Cyrillic look-alikes in an English text.
+  Assert.AreEqual('ru', ChooseTranslationTarget('Look things ир: read web раде content'));
+  Assert.AreEqual('en', ChooseTranslationTarget('Открой файл README.md'));
 end;
 
 procedure TTranslateTests.ParsesGoogle;
