@@ -1117,6 +1117,10 @@ var
 begin
   if VK > 255 then
     Exit;
+  // Repeated key-downs also insert characters. Invalidate the plan before
+  // any window queries or gesture processing can delay the UI thread.
+  if not IsKeyUp and not IsModifierKey(VK) then
+    AtomicIncrement(GKeystrokeCount);
   if IsModifierKey(VK) then
     DiagnosticsLogFmt('input.modifier vk=0x%.2x up=%s focus=%p',
       [VK, BoolToStr(IsKeyUp, True), Pointer(GetFocusedWindow)]);
@@ -1181,9 +1185,6 @@ begin
     end
     else if FCapsShiftLock and IsShiftKey(VK) then
       FCapsOn := False;
-    // Automatic corrections are dropped once the user types on.
-    if not IsModifierKey(VK) then
-      AtomicIncrement(GKeystrokeCount);
   end;
 
   // The detector always tracks key states, even while paused, so that a
@@ -1366,6 +1367,9 @@ end;
 
 procedure TFormMain.ClearBuffer;
 begin
+  // A click can move the caret without changing the focused window.
+  if FOperationBusy and FPendingAutomatic then
+    AtomicIncrement(GKeystrokeCount);
   FBuffer := '';
   FBufferOverflowed := False;
   FPartialWord := False;
@@ -1610,11 +1614,13 @@ begin
     if FSettings.SoundEnabled and Res.Success and (Res.BufferAction = baSet) then
       PlayFeedbackSound(FSettings.SoundKind, FSettings.SoundFile);
 
-    if (Res.BufferAction = baSet) and FPendingAutomatic and
+    if FPendingAutomatic and
        (AtomicCmpExchange(GKeystrokeCount, 0, 0) <> FPendingStamp) then
     begin
-      // Keys typed while the correction was applied follow the corrected
-      // text (the buffer has them as they appeared on the screen).
+      // Input after the batch belongs to the user. Never arm Undo or
+      // double Shift for the old plan with the new word appended.
+      if Res.BufferAction <> baSet then
+        Exit;
       if StartsStr(FPendingPlan.Text, FBuffer) then
       begin
         SetBufferText(Res.NewBufferText + Copy(FBuffer, Length(FPendingPlan.Text) + 1, MaxInt));
@@ -1626,12 +1632,12 @@ begin
         FPartialWord := True;
         DiagnosticsLog('buffer.cleared reason=typed_during_correction');
       end;
-    end
-    else
-      case Res.BufferAction of
-        baClear: ClearBuffer;
-        baSet: SetBufferText(Res.NewBufferText);
-      end;
+      Exit;
+    end;
+    case Res.BufferAction of
+      baClear: ClearBuffer;
+      baSet: SetBufferText(Res.NewBufferText);
+    end;
     if Res.Success and FPendingDoubleSpace then
       FDoubleSpaceFixed := FBuffer;
     // The last automatic change of a word, for "Never change" in the tray.

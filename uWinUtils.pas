@@ -50,6 +50,9 @@ function GetCapsLockState: Boolean;
 function SendChord(ModifierVK, VK: Word): Boolean;
 function SendBackspaces(Count: Integer): Boolean;
 function TypeUnicodeText(const Value: string): Boolean;
+// Submit all events in one SendInput call after the final input/focus check.
+function BuildCorrectionInputs(DeleteCount: Integer; const Value: string;
+  CapsOffKey: Word; MoveLeft: Integer): TArray<TInput>;
 function AreModifiersPhysicallyDown: Boolean;
 // Press and release one key; marked as our own input.
 function SendKeyTap(VK: Word): Boolean;
@@ -413,6 +416,48 @@ begin
   Inputs[3].ki.dwFlags := KEYEVENTF_KEYUP;
   Result := SendInput(Length(Inputs), Inputs[0], SizeOf(TInput)) =
     UINT(Length(Inputs));
+end;
+
+function BuildCorrectionInputs(DeleteCount: Integer; const Value: string;
+  CapsOffKey: Word; MoveLeft: Integer): TArray<TInput>;
+var
+  Inputs: TArray<TInput>;
+  Count, I: Integer;
+
+  procedure Tap(Key, Scan: Word; Flags: DWORD);
+  begin
+    Inputs[Count].Itype := INPUT_KEYBOARD;
+    Inputs[Count].ki.wVk := Key;
+    Inputs[Count].ki.wScan := Scan;
+    Inputs[Count].ki.dwFlags := Flags;
+    Inputs[Count].ki.dwExtraInfo := LS_INPUT_TAG;
+    Inputs[Count + 1] := Inputs[Count];
+    Inputs[Count + 1].ki.dwFlags := Flags or KEYEVENTF_KEYUP;
+    Inc(Count, 2);
+  end;
+
+begin
+  SetLength(Inputs, 2 * (DeleteCount + Length(Value) + Ord(CapsOffKey <> 0) + MoveLeft));
+  Count := 0;
+  for I := 1 to DeleteCount do
+    Tap(VK_BACK, MapVirtualKey(VK_BACK, MAPVK_VK_TO_VSC), 0);
+  // Keep the same line break, tab and UTF-16 semantics as TypeUnicodeText.
+  for I := 1 to Length(Value) do
+    case Value[I] of
+      #9: Tap(VK_TAB, 0, 0);
+      #13: Tap(VK_RETURN, 0, 0);
+      #10:
+        if (I = 1) or (Value[I - 1] <> #13) then
+          Tap(VK_RETURN, 0, 0);
+    else
+      Tap(0, Ord(Value[I]), KEYEVENTF_UNICODE);
+    end;
+  if CapsOffKey <> 0 then
+    Tap(CapsOffKey, 0, 0);
+  for I := 1 to MoveLeft do
+    Tap(VK_LEFT, MapVirtualKey(VK_LEFT, MAPVK_VK_TO_VSC), KEYEVENTF_EXTENDEDKEY);
+  SetLength(Inputs, Count);
+  Result := Inputs;
 end;
 
 function SendBackspaces(Count: Integer): Boolean;

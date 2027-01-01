@@ -33,6 +33,14 @@ const
 type
   TFocusLost = class(Exception);
 
+  // Class name deliberately has no "Edit": exercise the SendInput path.
+  TPlainInput = class(TEdit)
+  protected
+    procedure WndProc(var Message: TMessage); override;
+  public
+    TypeOnDelete: Boolean;
+  end;
+
   THarnessForm = class(TForm)
   private
     FResult: TOperationResult;
@@ -42,6 +50,7 @@ type
     Edit: TEdit;
     Password: TEdit;
     Rich: TRichEdit;
+    Plain: TPlainInput;
     function TakeResult: TOperationResult;
   end;
 
@@ -52,6 +61,19 @@ var
   EnLayout, RuLayout: HKL;
   Passed, Failed, Skipped: Integer;
   Sequence: Cardinal;
+
+procedure TPlainInput.WndProc(var Message: TMessage);
+begin
+  inherited;
+  if TypeOnDelete and (Message.Msg = WM_KEYDOWN) and (Message.WParam = VK_BACK) and
+     (GetFocusedWindow = Handle) then
+  begin
+    TypeOnDelete := False;
+    // The next key arrives as soon as the editor sees the first deletion.
+    AtomicIncrement(GKeystrokeCount);
+    TypeUnicodeText('я');
+  end;
+end;
 
 procedure THarnessForm.WndProc(var Message: TMessage);
 begin
@@ -107,6 +129,7 @@ begin
   Request.Plan := Plan;
   Request.FocusWnd := Control.Handle;
   Request.WindowLayout := GetKeyboardLayout(0);
+  Request.KeystrokeStamp := GKeystrokeCount;
   Request.PreviousLayout := 0;
   if Assigned(Setup) then
     Setup(Request);
@@ -311,6 +334,20 @@ begin
   end;
 end;
 
+procedure SetupAutomatic(Request: TOperationRequest);
+begin
+  Request.Automatic := True;
+end;
+
+procedure SetupInWord(Request: TOperationRequest);
+begin
+  Request.Automatic := True;
+  Request.InWord := True;
+  Request.AllowLayoutSwitch := True;
+  Request.Plan.ForcedSource := EnLayout;
+  Request.Plan.ForcedTarget := RuLayout;
+end;
+
 // 2.4: what the main window queues after a space or while typing.
 procedure ScenarioAutomaticCorrections;
 var
@@ -324,6 +361,7 @@ begin
   Res := Run(laAutoSwitch, Form.Edit, TConversionChain.PlanWord(Form.Edit.Text, 9, 3),
     procedure(Request: TOperationRequest)
     begin
+      Request.Automatic := True;
       Request.Capitalize := True;
     end);
   try
@@ -336,7 +374,8 @@ begin
 
   // Accidental double space.
   SetEdit('слово  ', 7, 0);
-  Res := Run(laNone, Form.Edit, TConversionChain.PlanReplacement(Form.Edit.Text, 6, 2, ' '));
+  Res := Run(laNone, Form.Edit, TConversionChain.PlanReplacement(Form.Edit.Text, 6, 2, ' '),
+    SetupAutomatic);
   Res.Free;
   Check('double space removed', Form.Edit.Text = 'слово ', '"' + Form.Edit.Text + '"');
 
@@ -346,6 +385,7 @@ begin
     '<b></b>'),
     procedure(Request: TOperationRequest)
     begin
+      Request.Automatic := True;
       Request.CaretBack := 4;
     end);
   Res.Free;
@@ -357,7 +397,7 @@ begin
   Form.Rich.Text := 'a ;s ';
   Form.Rich.SelStart := Form.Rich.GetTextLen;
   Res := Run(laNone, Form.Rich, TConversionChain.PlanReplacement('a ;s ', 3, 2,
-    'Line1'#13#10'Line2'));
+    'Line1'#13#10'Line2'), SetupAutomatic);
   Res.Free;
   Text := StringReplace(Form.Rich.Text, sLineBreak, '|', [rfReplaceAll]);
   Text := StringReplace(Text, #13, '|', [rfReplaceAll]);
@@ -379,6 +419,7 @@ begin
     Res := Run(laAutoSwitch, Form.Edit, TConversionChain.PlanWord(Form.Edit.Text, 7, 6),
       procedure(Request: TOperationRequest)
       begin
+        Request.Automatic := True;
         Request.WindowLayout := RuLayout;
         Request.AllowTypoFix := True;
       end);
@@ -399,17 +440,101 @@ begin
     ActivateKeyboardLayout(EnLayout, 0);
     SetEdit('ghb', 3, 0);
     Res := Run(laAutoSwitch, Form.Edit, TConversionChain.PlanWord(Form.Edit.Text, 1, 3),
-      procedure(Request: TOperationRequest)
-      begin
-        Request.InWord := True;
-        Request.AllowLayoutSwitch := True;
-        Request.Plan.ForcedSource := EnLayout;
-        Request.Plan.ForcedTarget := RuLayout;
-      end);
+      SetupInWord);
     Res.Free;
     Check('in-word: start converted', Form.Edit.Text = 'при', Form.Edit.Text);
     Check('in-word: layout switched to Russian', GetKeyboardLayout(0) = RuLayout,
       IntToHex(NativeUInt(GetKeyboardLayout(0)), 8));
+  end;
+end;
+
+procedure ScenarioFastTyping;
+var
+  Res: TOperationResult;
+  Plan: TBufferPlan;
+begin
+  Plan := TConversionChain.PlanReplacement('тест пирвет ', 6, 6, 'привет');
+  Form.Plain.Text := Plan.Text;
+  Form.Plain.SelStart := Length(Plan.Text);
+  Form.Plain.TypeOnDelete := True;
+  Res := Run(laNone, Form.Plain, Plan, SetupAutomatic);
+  try
+    Check('fast typing: next letter follows corrected word and space',
+      Res.Success and not Form.Plain.TypeOnDelete and (Form.Plain.Text = 'тест привет я'),
+      Form.Plain.Text);
+  finally
+    Form.Plain.TypeOnDelete := False;
+    Res.Free;
+  end;
+
+  SetEdit(Plan.Text + 'я', Length(Plan.Text) + 1, 0);
+  Res := Run(laNone, Form.Edit, Plan, SetupAutomatic);
+  try
+    Check('fast typing: native mismatch never deletes the next letter',
+      not Res.Success and (Form.Edit.Text = Plan.Text + 'я'), Form.Edit.Text);
+  finally
+    Res.Free;
+  end;
+
+  Plan := TConversionChain.PlanReplacement(';b ', 1, 2, '<b></b>');
+  Form.Plain.Text := Plan.Text;
+  Form.Plain.SelStart := Length(Plan.Text);
+  Form.Plain.TypeOnDelete := True;
+  Res := Run(laNone, Form.Plain, Plan,
+    procedure(Request: TOperationRequest)
+    begin
+      Request.Automatic := True;
+      Request.CaretBack := 4;
+    end);
+  try
+    Check('fast typing: cursor movement precedes the next letter',
+      Res.Success and (Form.Plain.Text = '<b>я</b> '), Form.Plain.Text);
+  finally
+    Form.Plain.TypeOnDelete := False;
+    Res.Free;
+  end;
+
+  if (EnLayout = 0) or (RuLayout = 0) then
+  begin
+    Skip('fast typing: in-word switch', 'US English and Russian layouts are not both installed');
+    Exit;
+  end;
+  ActivateKeyboardLayout(EnLayout, 0);
+  Plan := TConversionChain.PlanWord('gth', 1, 3);
+  SetEdit('gthd', 4, 0);
+  Res := Run(laAutoSwitch, Form.Edit, Plan, SetupInWord);
+  try
+    Check('fast typing: native mismatch keeps the original layout',
+      not Res.Success and (GetKeyboardLayout(0) = EnLayout) and (Form.Edit.Text = 'gthd'),
+      Form.Edit.Text);
+  finally
+    Res.Free;
+  end;
+  Form.Plain.Text := 'gthd';
+  Form.Plain.SelStart := 4;
+  Res := Run(laAutoSwitch, Form.Plain, Plan,
+    procedure(Request: TOperationRequest)
+    begin
+      SetupInWord(Request);
+      AtomicIncrement(GKeystrokeCount);
+    end);
+  try
+    Check('fast typing: stale prefix keeps the layout and the text',
+      not Res.Success and (GetKeyboardLayout(0) = EnLayout) and (Form.Plain.Text = 'gthd'),
+      Form.Plain.Text);
+  finally
+    Res.Free;
+  end;
+
+  Form.Plain.Text := Plan.Text;
+  Form.Plain.SelStart := 3;
+  Res := Run(laAutoSwitch, Form.Plain, Plan, SetupInWord);
+  try
+    Check('fast typing: gth becomes the complete Russian prefix',
+      Res.Success and (Form.Plain.Text = 'пер') and (GetKeyboardLayout(0) = RuLayout),
+      Form.Plain.Text);
+  finally
+    Res.Free;
   end;
 end;
 
@@ -449,6 +574,10 @@ begin
     Form.Rich.Parent := Form;
     Form.Rich.SetBounds(16, 92, 470, 60);
     Form.Rich.PlainText := True;
+    Form.Plain := TPlainInput.Create(Form);
+    Form.Plain.Parent := Form;
+    Form.Plain.AutoSelect := False;
+    Form.Plain.SetBounds(16, 156, 470, 24);
     Form.Show;
     Pump(300);
 
@@ -467,6 +596,7 @@ begin
         ScenarioPassword;
         ScenarioRichEditAfterLineBreak;
         ScenarioAutomaticCorrections;
+        ScenarioFastTyping;
       except
         on E: TFocusLost do
         begin

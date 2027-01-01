@@ -112,10 +112,13 @@ type
     function GetNativeSelection(Target: HWND; out Text: string;
       AllowCaretWord: Boolean = True): Boolean;
     function TypingContinued(Request: TOperationRequest): Boolean;
+    function PrepareCorrection(Request: TOperationRequest): Boolean;
     procedure ProcessLookup(Request: TOperationRequest; Res: TOperationResult;
       const Focus: TUIAFocusInfo);
-    function ReplaceNativeBeforeCaret(Target: HWND;
+    function ReplaceNativeBeforeCaret(Request: TOperationRequest;
       const Expected, Replacement: string): Boolean;
+    procedure ApplyAutomaticCorrection(Request: TOperationRequest;
+      Res: TOperationResult; const Focus: TUIAFocusInfo; const Typed: string);
     function GetClipboardSelection(Request: TOperationRequest;
       out Text: string): Boolean;
     function ReplaceSelection(const Value: string): Boolean;
@@ -138,7 +141,7 @@ type
   end;
 
 var
-  // Physical key presses seen by the UI thread (incremented there).
+  // Input generation, including repeats and caret/context changes.
   GKeystrokeCount: Integer;
 
 implementation
@@ -391,9 +394,10 @@ begin
   end;
 end;
 
-function TOperationWorker.ReplaceNativeBeforeCaret(Target: HWND;
+function TOperationWorker.ReplaceNativeBeforeCaret(Request: TOperationRequest;
   const Expected, Replacement: string): Boolean;
 var
+  Target: HWND;
   Text: string;
   SelStart, SelEnd, StartPos: DWORD;
   MessageResult: DWORD_PTR;
@@ -402,6 +406,7 @@ begin
   // Edit/RichEdit control with one EM_REPLACESEL: exact, a single undo step
   // and independent of how the application converts injected keystrokes.
   Result := False;
+  Target := Request.FocusWnd;
   if (Expected = '') or not ReadNativeEdit(Target, Text, SelStart, SelEnd) then
     Exit;
   if (SelStart <> SelEnd) or (SelEnd < DWORD(Length(Expected))) then
@@ -412,6 +417,9 @@ begin
     DiagnosticsLog('target.native_buffer mismatch=true');
     Exit;
   end;
+  // Reading the control may take several round trips to another process.
+  if Request.Automatic and not PrepareCorrection(Request) then
+    Exit;
   if SendMessageTimeout(Target, EM_SETSEL, StartPos, SelEnd,
        SMTO_ABORTIFHUNG or SMTO_BLOCK, WINDOW_MESSAGE_TIMEOUT,
        @MessageResult) = 0 then
@@ -844,6 +852,95 @@ begin
     DiagnosticsLog('autocorrect.skipped reason=typing_continued');
 end;
 
+function TOperationWorker.PrepareCorrection(Request: TOperationRequest): Boolean;
+
+  function StillCurrent: Boolean;
+  begin
+    Result := (GetFocusedWindow = Request.FocusWnd) and
+      not AreModifiersPhysicallyDown and not TypingContinued(Request);
+  end;
+
+begin
+  // Only switch after validating the text. Recheck after the window has
+  // processed the layout request, before sending any edits.
+  Result := StillCurrent;
+  if not Result or not Request.InWord then
+    Exit;
+  Result := SwitchLayout(Request.FocusWnd, Request.Plan.ForcedTarget);
+  if not Result then
+    DiagnosticsLog('autoswitch.in_word_skipped reason=layout_not_switched')
+  else
+    Result := StillCurrent;
+end;
+
+procedure TOperationWorker.ApplyAutomaticCorrection(Request: TOperationRequest;
+  Res: TOperationResult; const Focus: TUIAFocusInfo; const Typed: string);
+var
+  Inputs: TArray<TInput>;
+  MoveLeft: Integer;
+  CapsOffKey: Word;
+  CaretText: WideString;
+  CaretRange: IUnknown;
+begin
+  // baKeep on cancellation: the UI may already be tracking the next word.
+  Res.BufferAction := baKeep;
+  if Focus.HasSelection or TypingContinued(Request) then
+    Exit;
+  MoveLeft := 0;
+  if Request.CaretBack > 0 then
+    MoveLeft := Request.CaretBack + Length(Request.Plan.Tail);
+  CapsOffKey := 0;
+  if Request.ToggleCapsLock then
+    CapsOffKey := Request.CapsOffKey;
+
+  if IsNativeEditClass(LowerCase(GetWindowClassName(Request.FocusWnd))) then
+  begin
+    // A mismatch is evidence that the planned deletion is unsafe. Never
+    // fall through to blind Backspaces in an Edit/RichEdit control.
+    if not ReplaceNativeBeforeCaret(Request, Request.Plan.Region + Request.Plan.Tail, Typed) then
+    begin
+      Res.BufferAction := baClear;
+      Exit;
+    end;
+    DiagnosticsLog('target.buffer applied=native');
+    if (CapsOffKey <> 0) or (MoveLeft > 0) then
+    begin
+      Inputs := BuildCorrectionInputs(0, '', CapsOffKey, MoveLeft);
+      if not PrepareCorrection(Request) then
+      begin
+        Res.BufferAction := baClear;
+        Exit;
+      end;
+    end;
+  end
+  else
+  begin
+    // Use UIA only for validation. Selecting a range and typing afterwards
+    // would leave a window for the next physical key to replace the selection.
+    if Request.InWord and UIAGetTextBeforeCaret(Focus, MAX_CARET_TEXT_LEN,
+       CaretText, CaretRange) and not string(CaretText).EndsWith(Request.Plan.Region) then
+    begin
+      DiagnosticsLog('autocorrect.skipped reason=caret_mismatch');
+      Exit;
+    end;
+    Inputs := BuildCorrectionInputs(Request.Plan.DeleteCount, Typed, CapsOffKey, MoveLeft);
+    if not PrepareCorrection(Request) then
+      Exit;
+  end;
+  // SendInput serializes one array against physical input. Never retry
+  // a partial send: some of the original text may already have gone.
+  if (Length(Inputs) > 0) and
+     (SendInput(Length(Inputs), Inputs[0], SizeOf(TInput)) <> UINT(Length(Inputs))) then
+  begin
+    Res.BufferAction := baClear;
+    DiagnosticsLog('operation.replace_failed source=auto_input');
+    Exit;
+  end;
+  Res.Success := True;
+  if Request.ToggleCapsLock then
+    DiagnosticsLog('autocorrect.caps_lock_turned_off');
+end;
+
 function IsChromiumOrFirefoxWindow(Wnd: HWND): Boolean;
 var
   ClassName: string;
@@ -1001,17 +1098,8 @@ begin
     Region := Request.Plan.Region;
     DiagnosticsLogFmt('target.selected source=buffer mode=%d region_length=%d delete=%d',
       [Ord(Request.Plan.Mode), Length(Region), Request.Plan.DeleteCount]);
-    // Code.exe and other Chromium editors can drop synthetic Backspace
-    // events even when they are paced.  For an in-word correction, ask UI
-    // Automation to select the exact word range and replace it directly.
-    // Keep the Backspace path as a fallback for controls without a usable
-    // text range.
-    if Request.InWord and UIAGetTextBeforeCaret(Focus, MAX_CARET_TEXT_LEN,
-       CaretText, CaretRange) and (string(CaretText) = Region) then
-    begin
-      FSelectionRange := CaretRange;
-      DiagnosticsLog('autoswitch.in_word_uia_range=true');
-    end;
+    if TypingContinued(Request) then
+      Exit;
     if not TransformText(Request, Region, Res, Converted) then
       Exit;
     if Request.Action = laAutoSwitch then
@@ -1048,58 +1136,32 @@ begin
         Converted := CapitalizeFirst(Converted);
       Res.FixedWord := Converted;
     end;
-    if Request.InWord and (Res.TargetLayout <> 0) then
-    begin
-      // The rest of the word is typed right after this: switch first, so
-      // that it never lands in the old layout, and leave the text alone in
-      // a window that ignores layout requests.
-      if not SwitchLayout(Request.FocusWnd, Res.TargetLayout) then
-      begin
-        DiagnosticsLog('autoswitch.in_word_skipped reason=layout_not_switched');
-        Res.BufferAction := baKeep;
-        Exit;
-      end;
-      Res.TargetLayout := 0;
-      if TypingContinued(Request) then
-      begin
-        // A key typed while switching is already in the new layout: the
-        // start stays as typed, the rest of the word follows in the target.
-        Res.BufferAction := baKeep;
-        Exit;
-      end;
-    end;
     Res.UsedBuffer := True;
     Typed := Converted + Request.Plan.Tail;
     if Converted = Region then
       Res.Success := True
-    else if TypingContinued(Request) then
+    else if Request.Automatic then
     begin
-      // The text before the caret is no longer what the plan expects.
-      Res.BufferAction := baKeep;
-      Exit;
+      ApplyAutomaticCorrection(Request, Res, Focus, Typed);
+      if not Res.Success then
+        Exit;
     end
-    else if ReplaceNativeBeforeCaret(Request.FocusWnd,
+    else if ReplaceNativeBeforeCaret(Request,
          Region + Request.Plan.Tail, Typed) then
     begin
       Res.Success := True;
       DiagnosticsLog('target.buffer applied=native');
     end
-    else if Assigned(FSelectionRange) then
-      Res.Success := ReplaceSelection(Typed)
     else
       Res.Success := WaitForModifiersReleased(MODIFIER_RELEASE_TIMEOUT) and
-        (GetFocusedWindow = Request.FocusWnd) and not TypingContinued(Request) and
+        (GetFocusedWindow = Request.FocusWnd) and
         SendBackspaces(Request.Plan.DeleteCount) and TypeUnicodeText(Typed);
-    if Res.Success and Request.ToggleCapsLock then
-    begin
-      SendKeyTap(Request.CapsOffKey);
-      DiagnosticsLog('autocorrect.caps_lock_turned_off');
-    end;
     if Res.Success and (Request.CaretBack > 0) then
     begin
       // Template with {cursor}: the caret leaves the tracked text.  The
       // space typed after the abbreviation (the tail) is passed too.
-      SendKeyRepeat(VK_LEFT, Request.CaretBack + Length(Request.Plan.Tail));
+      if not Request.Automatic then
+        SendKeyRepeat(VK_LEFT, Request.CaretBack + Length(Request.Plan.Tail));
       Res.BufferAction := baClear;
       DiagnosticsLogFmt('template.caret_back count=%d',
         [Request.CaretBack + Length(Request.Plan.Tail)]);
@@ -1108,7 +1170,8 @@ begin
     begin
       Res.BufferAction := baSet;
       Res.NewBufferText := Request.Plan.Head + Typed;
-      if Res.TargetLayout <> 0 then
+      if (Res.TargetLayout <> 0) and not Request.InWord and
+         (GetFocusedWindow = Request.FocusWnd) and not TypingContinued(Request) then
         SwitchLayout(Request.FocusWnd, Res.TargetLayout);
     end
     else
